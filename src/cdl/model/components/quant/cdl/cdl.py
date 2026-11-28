@@ -8,7 +8,7 @@ from torch import nn
 
 from cdl.api.format import Format
 from cdl.api.quant import QTensor, Quant
-from cdl.core.cdl import cdl_topk_forward, nearest_round
+from cdl.core.cdl import cdl_forward, nearest_round
 from cdl.model.mixin.batchnorm_batch_stats import BatchNormBatchStatsMixin
 
 
@@ -36,19 +36,17 @@ class CdlQuant(Quant):
     def __init__(
         self,
         f: Format,
-        topk: int,
         kappa: float,
         relaxed: bool,
     ):
         super().__init__()
         self.f = f
-        self.topk = topk
         self.relaxed = relaxed
         self.companded = True
         self.num_quantized_params = 0
 
         self.log_q = nn.Parameter(torch.full((), math.log(1.0)))
-        self.log_kappa = nn.Parameter(torch.full((), math.log(kappa)))
+        self.kappa = kappa
 
         self.initialized = False
         self.bypassing = False
@@ -57,16 +55,8 @@ class CdlQuant(Quant):
     def q(self) -> torch.Tensor:
         return self.log_q.exp()
 
-    @property
-    def kappa(self) -> torch.Tensor:
-        return self.log_kappa.exp()
-
     @abc.abstractmethod
     def get_q_lr(self, eta: float) -> float: ...
-
-    def get_kappa_lr(self, eta: float) -> float:
-        assert self.num_quantized_params > 0
-        return eta / self.num_quantized_params**0.5
 
     @torch.no_grad()
     def init_q_from_mean(self, act_abs_mean: torch.Tensor, numel: int) -> None:
@@ -85,12 +75,11 @@ class CdlQuant(Quant):
             theta = nearest_round(x, self.f, self.q)
             return CdlTensor(theta, None, x)
 
-        quantized, _ = cdl_topk_forward(
+        quantized, _ = cdl_forward(
             x,
             self.f,
             self.q,
             self.kappa,
-            self.topk,
             self.companded,
             self.relaxed,
         )
@@ -105,7 +94,7 @@ class CdlQuantForWeight(CdlQuant):
         kappa: float,
         relaxed: bool,
     ):
-        super().__init__(f, f.n, kappa, relaxed)
+        super().__init__(f, kappa, relaxed)
         self.init_q_from_mean(weight.detach().abs().mean(), weight.numel())
 
     def get_q_lr(self, eta: float) -> float:
@@ -118,11 +107,10 @@ class CdlQuantForActivation(CdlQuant):
     def __init__(
         self,
         f: Format,
-        topk: int,
         kappa: float,
         relaxed: bool,
     ):
-        super().__init__(f, topk, kappa, relaxed)
+        super().__init__(f, kappa, relaxed)
 
     def get_q_lr(self, eta: float) -> float:
         n = self.num_quantized_params
@@ -153,14 +141,12 @@ class CdlQuantMixin(BatchNormBatchStatsMixin):
                 continue
             name = name.removeprefix("_orig_mod.")
             out[f"{name}.q"] = m.q.item()
-            out[f"{name}.kappa"] = m.kappa.item()
         return out
 
     @torch.no_grad()
     def cdl_get_param_groups(
         self,
         learning_rate: float,
-        train_kappa: bool,
     ) -> tuple[list[dict], set[nn.Parameter]]:
         customized_param_set: set[nn.Parameter] = set()
         buckets: dict[float, list[nn.Parameter]] = {}
@@ -174,12 +160,6 @@ class CdlQuantMixin(BatchNormBatchStatsMixin):
 
             q_lr = m.get_q_lr(learning_rate)
             buckets.setdefault(q_lr, []).append(m.log_q)
-
-            if train_kappa:
-                kappa_lr = m.get_kappa_lr(learning_rate)
-                buckets.setdefault(kappa_lr, []).append(m.log_kappa)
-            else:
-                m.log_kappa.requires_grad_(False)
 
         groups = [
             {"params": params, "lr": lr, "weight_decay": 0.0}

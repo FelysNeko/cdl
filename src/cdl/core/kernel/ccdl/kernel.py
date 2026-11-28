@@ -3,9 +3,7 @@ import triton.language as tl
 
 from cdl.core.kernel.primitives import (
     cdl_proxy_coeffs,
-    cdl_proxy_coeffs_truncated,
     cdl_sample,
-    cdl_sample_truncated,
 )
 
 
@@ -38,7 +36,7 @@ def _ccdl_bwd_configs() -> list[triton.Config]:
 
 @triton.autotune(
     configs=_ccdl_fwd_configs(),
-    key=["M_BUCKET", "NB_BUCKET", "TPB", "TN", "TOPK", "QN", "QT", "SCALE_BIAS"],
+    key=["M_BUCKET", "NB_BUCKET", "TPB", "TN", "TW", "QN", "QW", "SCALE_BIAS"],
     cache_results=True,
 )
 @triton.jit
@@ -46,13 +44,13 @@ def _ccdl_fwd(
     th_ptr,
     thl_ptr,
     thg_ptr,
-    kt_ptr,
+    kt,
     t_ordinal,
     q_ptr,
     QS,
     ql_ptr,
     qg_ptr,
-    kq_ptr,
+    kq,
     q_ordinal,
     al_ptr,
     seed_ptr,
@@ -65,16 +63,14 @@ def _ccdl_fwd(
     NB_BUCKET: tl.constexpr,
     TPB: tl.constexpr,
     TN: tl.constexpr,
-    TOPK: tl.constexpr,
+    TW: tl.constexpr,
     QN: tl.constexpr,
-    QT: tl.constexpr,
+    QW: tl.constexpr,
     BB: tl.constexpr,
     SCALE_BIAS: tl.constexpr,
 ):
     r = tl.program_id(0)
     gb = tl.program_id(1)
-    kt = tl.load(kt_ptr)
-    kq = tl.load(kq_ptr)
     al = tl.load(al_ptr)
 
     b0 = gb * BB
@@ -84,7 +80,7 @@ def _ccdl_fwd(
     qv = tl.load(q_ptr + r * QS + offs_b, mask=bmask, other=0.0).to(tl.float32)
     seed = tl.load(seed_ptr).to(tl.int32)
     uq = tl.rand(seed, M * K + r * QS + offs_b)
-    q_indices = cdl_sample_truncated(qv, ql_ptr, qg_ptr, kq, uq, QN, QT, q_ordinal)
+    q_indices = cdl_sample(qv, ql_ptr, qg_ptr, kq, uq, QN, QW, q_ordinal)
     q_hat = tl.load(ql_ptr + q_indices, mask=bmask, other=0.0).to(tl.float32)
     s = q_hat * al
     # Packed scale byte: SCALE_BIAS=1 for UE4M3 (excludes zero), 0 for E8M0.
@@ -98,7 +94,7 @@ def _ccdl_fwd(
     raw = tl.load(th_ptr + r * K + idx, mask=lmask, other=0.0)
     v = raw.to(tl.float32) / s[:, None]
     u_t = tl.rand(seed, r * K + idx)
-    theta_indices = cdl_sample(v, thl_ptr, thg_ptr, kt, u_t, TN, TOPK, t_ordinal)
+    theta_indices = cdl_sample(v, thl_ptr, thg_ptr, kt, u_t, TN, TW, t_ordinal)
     if TN == 15:
         code = tl.where(theta_indices < 7, 15 - theta_indices, theta_indices - 7)
         lo, hi = tl.split(tl.reshape(code, (BB, TPB // 2, 2)))
@@ -121,13 +117,11 @@ def _ccdl_fwd(
         "NB_BUCKET",
         "TPB",
         "TN",
-        "TOPK",
+        "TW",
         "QN",
-        "QT",
+        "QW",
         "SCALE_BIAS",
         "NEED_DQ",
-        "NEED_DKT",
-        "NEED_DKQ",
         "NEED_DAL",
     ],
     reset_to_zero=["part_ptr"],
@@ -139,13 +133,13 @@ def _ccdl_bwd(
     th_ptr,
     thl_ptr,
     thg_ptr,
-    kt_ptr,
+    kt,
     t_ordinal,
     q_ptr,
     QS,
     ql_ptr,
     qg_ptr,
-    kq_ptr,
+    kq,
     q_ordinal,
     ps_ptr,
     PSS,
@@ -160,20 +154,16 @@ def _ccdl_bwd(
     NB_BUCKET: tl.constexpr,
     TPB: tl.constexpr,
     TN: tl.constexpr,
-    TOPK: tl.constexpr,
+    TW: tl.constexpr,
     QN: tl.constexpr,
-    QT: tl.constexpr,
+    QW: tl.constexpr,
     BB: tl.constexpr,
     SCALE_BIAS: tl.constexpr,
     NEED_DQ: tl.constexpr,
-    NEED_DKT: tl.constexpr,
-    NEED_DKQ: tl.constexpr,
     NEED_DAL: tl.constexpr,
 ):
     r = tl.program_id(0)
     gb = tl.program_id(1)
-    kt = tl.load(kt_ptr)
-    kq = tl.load(kq_ptr)
     al = tl.load(al_ptr)
 
     b0 = gb * BB
@@ -198,44 +188,22 @@ def _ccdl_bwd(
     raw = tl.load(th_ptr + r * K + idx, mask=lmask, other=0.0)
     v = raw.to(tl.float32) / s[:, None]
 
-    dth_coeff, ds_coeff, dk_term = cdl_proxy_coeffs(
-        v, thl_ptr, thg_ptr, kt, TN, TOPK, t_ordinal
-    )
+    dth_coeff, ds_coeff = cdl_proxy_coeffs(v, thl_ptr, thg_ptr, kt, TN, TW, t_ordinal)
     dth = g * dth_coeff
     tl.store(dth_ptr + r * K + idx, dth.to(dth_ptr.dtype.element_ty), mask=lmask)
 
     ds = g * ds_coeff
 
-    if NEED_DKT:
-        dkt = tl.sum(tl.sum(g * s[:, None] * dk_term, 1), 0)
-    else:
-        dkt = 0.0
+    if NEED_DQ:
+        qv = tl.load(q_ptr + r * QS + offs_b, mask=bmask, other=0.0).to(tl.float32)
+        dq_coeff, _ = cdl_proxy_coeffs(qv, ql_ptr, qg_ptr, kq, QN, QW, q_ordinal)
+        gq = al * tl.sum(tl.where(lmask, ds, 0.0), 1)
+        tl.store(dq_ptr + r * NB + offs_b, gq * dq_coeff, mask=bmask)
+
     if NEED_DAL:
         dal = tl.sum(tl.sum(ds * q_hat[:, None], 1), 0)
-    else:
-        dal = 0.0
-
-    if NEED_DQ or NEED_DKQ:
-        qv = tl.load(q_ptr + r * QS + offs_b, mask=bmask, other=0.0).to(tl.float32)
-        dq_coeff, _, dkq_term = cdl_proxy_coeffs_truncated(
-            qv, ql_ptr, qg_ptr, kq, QN, QT, q_ordinal
-        )
-        gq = al * tl.sum(tl.where(lmask, ds, 0.0), 1)
-        if NEED_DQ:
-            dq = gq * dq_coeff
-            tl.store(dq_ptr + r * NB + offs_b, dq, mask=bmask)
-        if NEED_DKQ:
-            dkq = tl.sum(tl.where(bmask, gq * dkq_term, 0.0), 0)
-        else:
-            dkq = 0.0
-    else:
-        dkq = 0.0
-
-    if NEED_DKT or NEED_DKQ or NEED_DAL:
-        slot = ((r * 17 + gb) & 255) * 3
-        tl.atomic_add(part_ptr + slot + 0, dkt)
-        tl.atomic_add(part_ptr + slot + 1, dkq)
-        tl.atomic_add(part_ptr + slot + 2, dal)
+        slot = (r * 17 + gb) & 255
+        tl.atomic_add(part_ptr + slot, dal)
 
 
 @triton.jit
@@ -243,13 +211,13 @@ def _ccdl_fwd_2d(
     th_ptr,
     thl_ptr,
     thg_ptr,
-    kt_ptr,
+    kt,
     t_ordinal,
     q_ptr,
     QS,
     ql_ptr,
     qg_ptr,
-    kq_ptr,
+    kq,
     q_ordinal,
     al_ptr,
     seed_ptr,
@@ -262,9 +230,9 @@ def _ccdl_fwd_2d(
     NB_C,
     TPB: tl.constexpr,
     TN: tl.constexpr,
-    TOPK: tl.constexpr,
+    TW: tl.constexpr,
     QN: tl.constexpr,
-    QT: tl.constexpr,
+    QW: tl.constexpr,
     SCALE_BIAS: tl.constexpr,
 ):
     tid = tl.program_id(0)
@@ -274,15 +242,13 @@ def _ccdl_fwd_2d(
     br = (rem // NB_C).to(tl.int64)
     bc = (rem % NB_C).to(tl.int64)
 
-    kt = tl.load(kt_ptr)
-    kq = tl.load(kq_ptr)
     al = tl.load(al_ptr)
 
     q_offs = m_idx * QS + br * NB_C + bc
     qv = tl.load(q_ptr + q_offs).to(tl.float32)
     seed = tl.load(seed_ptr).to(tl.int32)
     uq = tl.rand(seed, (M * H * K + q_offs).to(tl.int32))
-    q_indices = cdl_sample_truncated(qv, ql_ptr, qg_ptr, kq, uq, QN, QT, q_ordinal)
+    q_indices = cdl_sample(qv, ql_ptr, qg_ptr, kq, uq, QN, QW, q_ordinal)
     q_hat = tl.load(ql_ptr + q_indices).to(tl.float32)
     s = q_hat * al
     tl.store(ps_ptr + tid, (q_indices + SCALE_BIAS).to(tl.uint8))
@@ -293,7 +259,7 @@ def _ccdl_fwd_2d(
     raw = tl.load(th_ptr + offs)
     v = raw.to(tl.float32) / s
     u_t = tl.rand(seed, offs.to(tl.int32))
-    theta_indices = cdl_sample(v, thl_ptr, thg_ptr, kt, u_t, TN, TOPK, t_ordinal)
+    theta_indices = cdl_sample(v, thl_ptr, thg_ptr, kt, u_t, TN, TW, t_ordinal)
     if TN == 15:
         code = tl.where(theta_indices < 7, 15 - theta_indices, theta_indices - 7)
         lo, hi = tl.split(tl.reshape(code, (TPB, TPB // 2, 2)))
@@ -313,13 +279,13 @@ def _ccdl_bwd_2d(
     th_ptr,
     thl_ptr,
     thg_ptr,
-    kt_ptr,
+    kt,
     t_ordinal,
     q_ptr,
     QS,
     ql_ptr,
     qg_ptr,
-    kq_ptr,
+    kq,
     q_ordinal,
     ps_ptr,
     PSS,
@@ -333,13 +299,11 @@ def _ccdl_bwd_2d(
     NB_C,
     TPB: tl.constexpr,
     TN: tl.constexpr,
-    TOPK: tl.constexpr,
+    TW: tl.constexpr,
     QN: tl.constexpr,
-    QT: tl.constexpr,
+    QW: tl.constexpr,
     SCALE_BIAS: tl.constexpr,
     NEED_DQ: tl.constexpr,
-    NEED_DKT: tl.constexpr,
-    NEED_DKQ: tl.constexpr,
     NEED_DAL: tl.constexpr,
 ):
     tid = tl.program_id(0)
@@ -349,8 +313,6 @@ def _ccdl_bwd_2d(
     br = (rem // NB_C).to(tl.int64)
     bc = (rem % NB_C).to(tl.int64)
 
-    kt = tl.load(kt_ptr)
-    kq = tl.load(kq_ptr)
     al = tl.load(al_ptr)
 
     qi = tl.load(ps_ptr + m_idx * PSS + br * NB_C + bc).to(tl.int32)
@@ -366,40 +328,17 @@ def _ccdl_bwd_2d(
     raw = tl.load(th_ptr + offs)
     v = raw.to(tl.float32) / s
 
-    dth_coeff, ds_coeff, dk_term = cdl_proxy_coeffs(
-        v, thl_ptr, thg_ptr, kt, TN, TOPK, t_ordinal
-    )
+    dth_coeff, ds_coeff = cdl_proxy_coeffs(v, thl_ptr, thg_ptr, kt, TN, TW, t_ordinal)
     dth = g * dth_coeff
     tl.store(dth_ptr + offs, dth.to(dth_ptr.dtype.element_ty))
 
     ds = g * ds_coeff
 
-    if NEED_DKT:
-        dkt = tl.sum(g * s * dk_term)
-    else:
-        dkt = 0.0
-    if NEED_DAL:
-        dal = tl.sum(ds * q_hat)
-    else:
-        dal = 0.0
-
-    if NEED_DQ or NEED_DKQ:
+    if NEED_DQ:
         qv = tl.load(q_ptr + m_idx * QS + br * NB_C + bc).to(tl.float32)
-        dq_coeff, _, dkq_term = cdl_proxy_coeffs_truncated(
-            qv, ql_ptr, qg_ptr, kq, QN, QT, q_ordinal
-        )
+        dq_coeff, _ = cdl_proxy_coeffs(qv, ql_ptr, qg_ptr, kq, QN, QW, q_ordinal)
         gq = al * tl.sum(ds)
-        if NEED_DQ:
-            tl.store(dq_ptr + tid, gq * dq_coeff)
-        if NEED_DKQ:
-            dkq = gq * dkq_term
-        else:
-            dkq = 0.0
-    else:
-        dkq = 0.0
+        tl.store(dq_ptr + tid, gq * dq_coeff)
 
-    if NEED_DKT or NEED_DKQ or NEED_DAL:
-        pbase = tid.to(tl.int64) * 3
-        tl.store(part_ptr + pbase + 0, dkt)
-        tl.store(part_ptr + pbase + 1, dkq)
-        tl.store(part_ptr + pbase + 2, dal)
+    if NEED_DAL:
+        tl.store(part_ptr + tid.to(tl.int64), tl.sum(ds * q_hat))

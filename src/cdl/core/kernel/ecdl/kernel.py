@@ -118,7 +118,7 @@ def _ecdl_bwd_configs() -> list[triton.Config]:
     key=[
         "ROWS_BUCKET",
         "NB_BUCKET",
-        "TOPK",
+        "WIDTH",
         "TPB",
         "TN",
         "QN",
@@ -137,7 +137,7 @@ def _ecdl_fwd(
     thl_ptr,
     thg_ptr,
     ql_ptr,
-    kt_ptr,
+    kt,
     al_ptr,
     seed_ptr,
     pt_ptr,
@@ -147,7 +147,7 @@ def _ecdl_fwd(
     NB,
     q_ordinal,
     t_ordinal,
-    TOPK: tl.constexpr,
+    WIDTH: tl.constexpr,
     TPB: tl.constexpr,
     TN: tl.constexpr,
     QN: tl.constexpr,
@@ -161,7 +161,6 @@ def _ecdl_fwd(
 ):
     pid_r = tl.program_id(0)
     pid_b = tl.program_id(1)
-    kt = tl.load(kt_ptr)
     al = tl.load(al_ptr)
 
     rows = pid_r * BM + tl.arange(0, BM)
@@ -197,7 +196,7 @@ def _ecdl_fwd(
     v = raw.to(tl.float32) / s[:, :, None]
     seed = tl.load(seed_ptr).to(tl.int32)
     u_t = tl.rand(seed, offs)
-    theta_indices = cdl_sample(v, thl_ptr, thg_ptr, kt, u_t, TN, TOPK, t_ordinal)
+    theta_indices = cdl_sample(v, thl_ptr, thg_ptr, kt, u_t, TN, WIDTH, t_ordinal)
     if TN == 15:
         code = tl.where(theta_indices < 7, 15 - theta_indices, theta_indices - 7)
         lo, hi = tl.split(tl.reshape(code, (BM, BB, TPB // 2, 2)))
@@ -217,13 +216,11 @@ def _ecdl_fwd(
     key=[
         "ROWS_BUCKET",
         "NB_BUCKET",
-        "TOPK",
+        "WIDTH",
         "TPB",
         "TN",
         "SCALE_BIAS",
-        "COMPUTE_SCALARS",
     ],
-    reset_to_zero=["part_ptr"],
     cache_results=True,
 )
 @triton.jit
@@ -234,16 +231,15 @@ def _ecdl_bwd(
     ql_ptr,
     thl_ptr,
     thg_ptr,
-    kt_ptr,
+    kt,
     al_ptr,
     dth_ptr,
-    part_ptr,
     ROWS,
     K,
     NB,
     GS,
     t_ordinal,
-    TOPK: tl.constexpr,
+    WIDTH: tl.constexpr,
     TPB: tl.constexpr,
     TN: tl.constexpr,
     ROWS_BUCKET: tl.constexpr,
@@ -251,11 +247,9 @@ def _ecdl_bwd(
     BM: tl.constexpr,
     BB: tl.constexpr,
     SCALE_BIAS: tl.constexpr,
-    COMPUTE_SCALARS: tl.constexpr,
 ):
     pid_r = tl.program_id(0)
     pid_b = tl.program_id(1)
-    kt = tl.load(kt_ptr)
     al = tl.load(al_ptr)
 
     rows = pid_r * BM + tl.arange(0, BM)
@@ -272,10 +266,8 @@ def _ecdl_bwd(
     if SCALE_BIAS != 0:
         qi = tl.maximum(qi - SCALE_BIAS, 0)
     q_hat = tl.load(ql_ptr + qi, mask=rbmask, other=0.0).to(tl.float32)
-    # Masked lanes use s = 1 so v stays finite; their q_hat is 0 so the
-    # zero gradient cannot poison the d(alpha) partial with 0 * inf NaNs.
+    # Masked lanes use s = 1 so v stays finite.
     s = tl.where(rbmask, q_hat * al, 1.0)
-    q_hat = tl.where(rbmask, q_hat, 0.0)
 
     cols = bs[:, None] * TPB + tl.arange(0, TPB)[None, :]
     offs = rows[:, None, None].to(tl.int64) * K + cols[None, :, :]
@@ -285,21 +277,10 @@ def _ecdl_bwd(
     raw = tl.load(th_ptr + offs, mask=lmask, other=0.0)
     v = raw.to(tl.float32) / s[:, :, None]
 
-    dth_coeff, ds_coeff, dk_term = cdl_proxy_coeffs(
-        v, thl_ptr, thg_ptr, kt, TN, TOPK, t_ordinal
-    )
+    dth_coeff, _ = cdl_proxy_coeffs(v, thl_ptr, thg_ptr, kt, TN, WIDTH, t_ordinal)
 
     dth = g * dth_coeff
     tl.store(dth_ptr + offs, dth.to(dth_ptr.dtype.element_ty), mask=lmask)
-
-    if COMPUTE_SCALARS:
-        ds = g * ds_coeff
-        dkt = tl.sum(g * s[:, :, None] * dk_term)
-        dal = tl.sum(ds * q_hat[:, :, None])
-
-        slot = ((pid_r * 17 + pid_b) & 255) * 2
-        tl.atomic_add(part_ptr + slot + 0, dkt)
-        tl.atomic_add(part_ptr + slot + 1, dal)
 
 
 @triton.jit
@@ -337,7 +318,7 @@ def _ecdl_fwd_2d(
     thl_ptr,
     thg_ptr,
     ql_ptr,
-    kt_ptr,
+    kt,
     al_ptr,
     seed_ptr,
     pt_ptr,
@@ -348,7 +329,7 @@ def _ecdl_fwd_2d(
     NB_C,
     q_ordinal,
     t_ordinal,
-    TOPK: tl.constexpr,
+    WIDTH: tl.constexpr,
     TPB: tl.constexpr,
     TN: tl.constexpr,
     QN: tl.constexpr,
@@ -363,7 +344,6 @@ def _ecdl_fwd_2d(
     br = (rem // NB_C).to(tl.int64)
     bc = (rem % NB_C).to(tl.int64)
 
-    kt = tl.load(kt_ptr)
     al = tl.load(al_ptr)
 
     row_offs = m_idx * H + br * TPB + tl.arange(0, TPB)
@@ -396,7 +376,7 @@ def _ecdl_fwd_2d(
     v = raw.to(tl.float32) / s
     seed = tl.load(seed_ptr).to(tl.int32)
     u_t = tl.rand(seed, offs.to(tl.int32))
-    theta_indices = cdl_sample(v, thl_ptr, thg_ptr, kt, u_t, TN, TOPK, t_ordinal)
+    theta_indices = cdl_sample(v, thl_ptr, thg_ptr, kt, u_t, TN, WIDTH, t_ordinal)
     if TN == 15:
         code = tl.where(theta_indices < 7, 15 - theta_indices, theta_indices - 7)
         lo, hi = tl.split(tl.reshape(code, (TPB, TPB // 2, 2)))
@@ -418,20 +398,18 @@ def _ecdl_bwd_2d(
     ql_ptr,
     thl_ptr,
     thg_ptr,
-    kt_ptr,
+    kt,
     al_ptr,
     dth_ptr,
-    part_ptr,
     H,
     K,
     NB_R,
     NB_C,
     t_ordinal,
-    TOPK: tl.constexpr,
+    WIDTH: tl.constexpr,
     TPB: tl.constexpr,
     TN: tl.constexpr,
     SCALE_BIAS: tl.constexpr,
-    COMPUTE_SCALARS: tl.constexpr,
 ):
     tid = tl.program_id(0)
     tiles_per_m = NB_R * NB_C
@@ -440,7 +418,6 @@ def _ecdl_bwd_2d(
     br = (rem // NB_C).to(tl.int64)
     bc = (rem % NB_C).to(tl.int64)
 
-    kt = tl.load(kt_ptr)
     al = tl.load(al_ptr)
 
     qi = tl.load(ps_ptr + tid).to(tl.int32)
@@ -456,18 +433,7 @@ def _ecdl_bwd_2d(
     raw = tl.load(th_ptr + offs)
     v = raw.to(tl.float32) / s
 
-    dth_coeff, ds_coeff, dk_term = cdl_proxy_coeffs(
-        v, thl_ptr, thg_ptr, kt, TN, TOPK, t_ordinal
-    )
+    dth_coeff, _ = cdl_proxy_coeffs(v, thl_ptr, thg_ptr, kt, TN, WIDTH, t_ordinal)
 
     dth = g * dth_coeff
     tl.store(dth_ptr + offs, dth.to(dth_ptr.dtype.element_ty))
-
-    if COMPUTE_SCALARS:
-        ds = g * ds_coeff
-        dkt = tl.sum(g * s * dk_term)
-        dal = tl.sum(ds * q_hat)
-
-        pbase = tid.to(tl.int64) * 2
-        tl.store(part_ptr + pbase + 0, dkt)
-        tl.store(part_ptr + pbase + 1, dal)

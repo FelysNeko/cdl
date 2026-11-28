@@ -2,17 +2,18 @@ import math
 
 import torch
 
+from cdl.core.formulae import cdl_window_width
 from cdl.core.kernel.ecdl.launch import launch_ecdl_bwd, launch_ecdl_fwd
-from cdl.core.kernel.formats.spec import FormatId, get_format
+from cdl.core.kernel.formats.spec import FormatId, format_num_levels, get_format
 
 
 @torch.library.custom_op("cdl::ecdl_quant_fwd", mutates_args=())
 def ecdl_quant_fwd(
     theta: torch.Tensor,
-    theta_kappa: torch.Tensor,
+    theta_kappa: float,
     seed: torch.Tensor,
     format_id: int,
-    theta_topk: int,
+    width: int,
     scale_mode: str,
     block_2d: bool,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -22,7 +23,7 @@ def ecdl_quant_fwd(
         theta_kappa,
         seed,
         fmt,
-        theta_topk,
+        width,
         block_2d,
         scale_mode,
     )
@@ -34,7 +35,7 @@ def _ecdl_quant_fwd_fake(
     theta_kappa,
     seed,
     format_id,
-    theta_topk,
+    width,
     scale_mode,
     block_2d,
 ):
@@ -64,14 +65,13 @@ def ecdl_quant_bwd(
     grad_proxy: torch.Tensor,
     theta: torch.Tensor,
     packed_scale: torch.Tensor,
-    kappa_backward: torch.Tensor,
+    kappa_backward: float,
     alpha: torch.Tensor,
     format_id: int,
-    theta_topk: int,
+    width: int,
     scale_mode: str,
-    need_dkappa: bool,
     block_2d: bool,
-) -> tuple[torch.Tensor, torch.Tensor]:
+) -> torch.Tensor:
     fmt = get_format(format_id, theta.device)
     return launch_ecdl_bwd(
         grad_proxy,
@@ -80,10 +80,9 @@ def ecdl_quant_bwd(
         kappa_backward,
         alpha,
         fmt,
-        theta_topk,
+        width,
         block_2d,
         scale_mode,
-        need_dkappa,
     )
 
 
@@ -95,23 +94,17 @@ def _ecdl_quant_bwd_fake(
     kappa_backward,
     alpha,
     format_id,
-    theta_topk,
+    width,
     scale_mode,
-    need_dkappa,
     block_2d,
 ):
     if block_2d:
         m = math.prod(theta.shape[:-4])
         nb_r, tpb, nb_c, _ = theta.shape[-4:]
-        dtheta = theta.new_empty((m, nb_r * tpb, nb_c * tpb), dtype=theta.dtype)
-    else:
-        m = math.prod(theta.shape[:-2])
-        nb, tpb = theta.shape[-2:]
-        dtheta = theta.new_empty((m, nb * tpb), dtype=theta.dtype)
-    return (
-        dtheta,
-        theta.new_empty((2 if need_dkappa else 0,), dtype=torch.float32),
-    )
+        return theta.new_empty((m, nb_r * tpb, nb_c * tpb), dtype=theta.dtype)
+    m = math.prod(theta.shape[:-2])
+    nb, tpb = theta.shape[-2:]
+    return theta.new_empty((m, nb * tpb), dtype=theta.dtype)
 
 
 class EcdlQuantFn(torch.autograd.Function):
@@ -119,28 +112,30 @@ class EcdlQuantFn(torch.autograd.Function):
     def forward(
         ctx,
         theta: torch.Tensor,
-        kappa_forward: torch.Tensor,
-        kappa_backward: torch.Tensor | None,
+        kappa_forward: float,
+        kappa_backward: float | None,
         seed: torch.Tensor,
         format_id: int,
-        theta_topk: int,
         scale_mode: str,
         block_2d: bool,
     ):
+        tn, _ = format_num_levels(format_id)
+        kappa_bwd = kappa_forward if kappa_backward is None else kappa_backward
+        width_fwd = cdl_window_width(kappa_forward, tn)
+        width_bwd = cdl_window_width(kappa_bwd, tn)
         packed_theta, packed_scale, alpha_eff = ecdl_quant_fwd(
             theta,
             kappa_forward,
             seed,
             format_id,
-            theta_topk,
+            width_fwd,
             scale_mode,
             block_2d,
         )
-        ctx.save_for_backward(
-            theta, packed_scale, kappa_forward, kappa_backward, alpha_eff
-        )
+        ctx.save_for_backward(theta, packed_scale, alpha_eff)
+        ctx.kappa_bwd = kappa_bwd
         ctx.format_id = format_id
-        ctx.theta_topk = theta_topk
+        ctx.width_bwd = width_bwd
         ctx.scale_mode = scale_mode
         ctx.block_2d = block_2d
         carrier = theta.new_zeros(()).expand(theta.shape)
@@ -149,31 +144,21 @@ class EcdlQuantFn(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, g_packed_theta, g_packed_scale, g_proxy, g_alpha_eff):
-        theta, packed_scale, kappa_forward, kappa_backward, alpha_eff = (
-            ctx.saved_tensors
-        )
-        coupled = kappa_backward is None
-        kappa_bwd = kappa_forward if coupled else kappa_backward
-        need_dkappa = ctx.needs_input_grad[1] if coupled else ctx.needs_input_grad[2]
-
-        dtheta, scalars = ecdl_quant_bwd(
+        theta, packed_scale, alpha_eff = ctx.saved_tensors
+        dtheta = ecdl_quant_bwd(
             g_proxy.contiguous(),
             theta,
             packed_scale,
-            kappa_bwd,
+            ctx.kappa_bwd,
             alpha_eff,
             ctx.format_id,
-            ctx.theta_topk,
+            ctx.width_bwd,
             ctx.scale_mode,
-            need_dkappa,
             ctx.block_2d,
         )
-        dkappa_forward = scalars[0] if (coupled and need_dkappa) else None
-        dkappa_backward = scalars[0] if ((not coupled) and need_dkappa) else None
         return (
             dtheta.reshape(theta.shape),
-            dkappa_forward,
-            dkappa_backward,
+            None,
             None,
             None,
             None,
@@ -184,21 +169,19 @@ class EcdlQuantFn(torch.autograd.Function):
 
 def ecdl_quant(
     theta: torch.Tensor,
-    kappa_forward: torch.Tensor,
-    kappa_backward: torch.Tensor | None,
+    kappa_forward: float,
+    kappa_backward: float | None,
     seed: torch.Tensor,
     format_id: int,
-    theta_topk: int,
     scale_mode: str,
     block_2d: bool,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     return EcdlQuantFn.apply(
         theta,
-        kappa_forward,
-        kappa_backward,
+        float(kappa_forward),
+        None if kappa_backward is None else float(kappa_backward),
         seed,
         int(format_id),
-        theta_topk,
         scale_mode,
         block_2d,
     )

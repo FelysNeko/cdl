@@ -189,8 +189,6 @@ class ModelConfig:
     kv_kappa: float = 16.0
     kv_kappa_bwd: float | None = 2.0
     kv_q_kappa_bwd: float | None = None
-    theta_topk: int = 5
-    q_topk: int = 5
     block_size: int = 16  # 16 for nvfp4, 32 for mxfp4/mxfp8
     weight_block_2d: bool = True
     low_precision_backward: bool = True
@@ -224,19 +222,6 @@ class ModelConfig:
             raise ValueError(
                 f"block_size must be {required_block} for this variant/backend combo"
             )
-
-        for variant in (self.activation, self.kv):
-            spec = _QUANT_VARIANTS.get(variant)
-            if spec is None:
-                continue
-            theta_n = spec.theta_format(dtype).n
-            if not 1 <= self.theta_topk <= theta_n:
-                raise ValueError(f"theta_topk {self.theta_topk} out of range")
-            if (
-                spec.q_format is not None
-                and not 1 <= self.q_topk <= spec.q_format(dtype).n
-            ):
-                raise ValueError(f"q_topk {self.q_topk} out of range")
 
         for role, variant, k_bwd, qk_bwd in (
             ("weight", self.weight, self.weight_kappa_bwd, self.weight_q_kappa_bwd),
@@ -302,7 +287,6 @@ class TrainingConfig:
     betas: list[float] = field(default_factory=lambda: [0.9, 0.95])
     grad_clip: float = 1.0
     train_alpha: bool = False
-    train_kappa: bool = False
     quant_adamw_lr: float = 3e-4
     gradient_checkpointing: bool = False
     fp32_master_weights: bool = True
@@ -443,8 +427,6 @@ def _build_input_quant(
         return spec.act_cls(
             tuple(input_shape),
             block_dims,
-            cfg.theta_topk,
-            cfg.q_topk,
             dtype,
             kappa_forward=kappa_forward,
             theta_kappa_backward=kappa_backward,
@@ -454,7 +436,6 @@ def _build_input_quant(
     return spec.act_cls(
         input_shape,
         block_dims,
-        cfg.theta_topk,
         dtype,
         kappa_forward=kappa_forward,
         kappa_backward=kappa_backward,
@@ -604,10 +585,7 @@ class ModelController(QLinearMixin, CascadedCdlQuantMixin, ExtendedCdlQuantMixin
                 module.config._attn_implementation = KV_QUANT_ATTN_NAME
 
     def quant_stats(self) -> dict[str, float]:
-        return {
-            **self.cascaded_cdl_quant_stats(),
-            **self.extended_cdl_quant_stats(),
-        }
+        return self.cascaded_cdl_quant_stats()
 
     def weight_quant_counts(self) -> int:
         return (
@@ -623,14 +601,10 @@ class ModelController(QLinearMixin, CascadedCdlQuantMixin, ExtendedCdlQuantMixin
 
     def quant_param_groups(self, cfg: TrainingConfig) -> tuple[list[dict], set[int]]:
         cascaded_groups, cascaded_params = self.cascaded_cdl_get_param_groups(
-            cfg.quant_adamw_lr, cfg.train_alpha, cfg.train_kappa
+            cfg.quant_adamw_lr, cfg.train_alpha
         )
-        extended_groups, extended_params = self.extended_cdl_get_param_groups(
-            cfg.quant_adamw_lr, cfg.train_kappa
-        )
-        groups = cascaded_groups + extended_groups
-        param_ids = {id(p) for p in (cascaded_params | extended_params)}
-        return groups, param_ids
+        param_ids = {id(p) for p in cascaded_params}
+        return cascaded_groups, param_ids
 
 
 def untie_and_freeze(
@@ -985,12 +959,13 @@ def _anneal_weight_kappa(
     log_k = math.log(cfg.model.weight_kappa) + frac * (
         math.log(cfg.model.weight_kappa_end) - math.log(cfg.model.weight_kappa)
     )
+    k = math.exp(log_k)
     for m in controller.model.modules():
         if isinstance(m, ExtendedCdlQuantForWeight):
-            m.log_kappa.data.fill_(log_k)
+            m.kappa_forward = k
         elif isinstance(m, CascadedCdlQuantForWeight):
-            m.log_theta_kappa.data.fill_(log_k)
-            m.log_q_kappa.data.fill_(log_k)
+            m.theta_kappa = k
+            m.q_kappa = k
 
 
 def run_training(

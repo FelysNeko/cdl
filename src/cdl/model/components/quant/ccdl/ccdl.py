@@ -8,7 +8,7 @@ from torch import nn
 
 from cdl.api.format import Format
 from cdl.api.quant import QTensor, Quant
-from cdl.core.ccdl import cascaded_cdl_topk_forward, cascaded_nearest_round
+from cdl.core.ccdl import cascaded_cdl_forward, cascaded_nearest_round
 from cdl.model.components.quant.block import (
     group_blocks_by_dims,
     ungroup_blocks,
@@ -73,9 +73,7 @@ class CascadedCdlQuant(Quant):
         input_shape: Sequence[int],
         block_dims: Sequence[bool],
         theta_format: Format,
-        theta_topk: int,
         q_format: Format,
-        q_topk: int,
         block_size: int,
         kappa_forward: float,
         theta_kappa_backward: float | None,
@@ -93,9 +91,7 @@ class CascadedCdlQuant(Quant):
                 f"block_dims must block at least one dim, got {self.block_dims}"
             )
         self.theta_format = theta_format
-        self.theta_topk = theta_topk
         self.q_format = q_format
-        self.q_topk = q_topk
         self.block_size = block_size
 
         q_shape: list[int] = []
@@ -110,22 +106,10 @@ class CascadedCdlQuant(Quant):
         self.q_num_quantized_params = math.prod(q_shape)
         self.q_block_numel = block_size ** sum(self.block_dims)
 
-        self.log_theta_kappa = nn.Parameter(torch.full((), math.log(kappa_forward)))
-        self.log_q_kappa = nn.Parameter(torch.full((), math.log(kappa_forward)))
-        self.register_buffer(
-            "theta_kappa_backward",
-            torch.tensor(theta_kappa_backward, dtype=torch.float32)
-            if theta_kappa_backward is not None
-            else None,
-            persistent=False,
-        )
-        self.register_buffer(
-            "q_kappa_backward",
-            torch.tensor(q_kappa_backward, dtype=torch.float32)
-            if q_kappa_backward is not None
-            else None,
-            persistent=False,
-        )
+        self.theta_kappa = kappa_forward
+        self.q_kappa = kappa_forward
+        self.theta_kappa_backward = theta_kappa_backward
+        self.q_kappa_backward = q_kappa_backward
         self.log_q = nn.Parameter(torch.full(q_shape, math.log(1)))
         self.log_alpha = nn.Parameter(torch.full((), math.log(1)))
         self.register_buffer(
@@ -134,14 +118,6 @@ class CascadedCdlQuant(Quant):
 
         self.initialized = False
         self.bypassing = False
-
-    @property
-    def theta_kappa(self) -> torch.Tensor:
-        return self.log_theta_kappa.exp()
-
-    @property
-    def q_kappa(self) -> torch.Tensor:
-        return self.log_q_kappa.exp()
 
     @property
     def q(self) -> torch.Tensor:
@@ -156,12 +132,6 @@ class CascadedCdlQuant(Quant):
 
     @abc.abstractmethod
     def get_alpha_lr(self, eta: float) -> float: ...
-
-    def get_theta_kappa_lr(self, eta: float) -> float:
-        return eta / self.theta_num_quantized_params**0.5
-
-    def get_q_kappa_lr(self, eta: float) -> float:
-        return eta / self.q.numel() ** 0.5
 
     @torch.no_grad()
     def copy_log_q(self, log_q_tensor: torch.Tensor) -> None:
@@ -202,18 +172,16 @@ class CascadedCdlQuant(Quant):
 
     def training_forward(self, x: torch.Tensor) -> QTensor:
         theta, block_mask, orig_shape = self.group_tensor_into_blocks(x)
-        theta_indices, q_indices, grad_proxy, _, _ = cascaded_cdl_topk_forward(
+        theta_indices, q_indices, grad_proxy, _, _ = cascaded_cdl_forward(
             theta,
             self.theta_format,
             self.theta_kappa,
             self.theta_kappa_backward,
-            self.theta_topk,
             None,
             self.q,
             self.q_format,
             self.q_kappa,
             self.q_kappa_backward,
-            self.q_topk,
             None,
             self.alpha,
             True,
@@ -257,9 +225,7 @@ class CascadedCdlQuantForActivation(CascadedCdlQuant):
         input_shape: Sequence[int],
         block_dims: Sequence[bool],
         theta_format: Format,
-        theta_topk: int,
         q_format: Format,
-        q_topk: int,
         block_size: int,
         kappa_forward: float,
         theta_kappa_backward: float | None = None,
@@ -269,9 +235,7 @@ class CascadedCdlQuantForActivation(CascadedCdlQuant):
             input_shape,
             block_dims,
             theta_format,
-            theta_topk,
             q_format,
-            q_topk,
             block_size,
             kappa_forward,
             theta_kappa_backward,
@@ -305,9 +269,7 @@ class CascadedCdlQuantForWeight(CascadedCdlQuant):
             tuple(weight.shape),
             block_dims,
             theta_format,
-            theta_format.n,
             q_format,
-            q_format.n,
             block_size,
             kappa_forward,
             theta_kappa_backward,
@@ -355,11 +317,9 @@ class CascadedCdlQuantMixin(BatchNormBatchStatsMixin):
             if not isinstance(m, CascadedCdlQuant):
                 continue
             name = name.removeprefix("_orig_mod.")
-            out[f"{name}.theta_kappa"] = m.theta_kappa.item()
             out[f"{name}.q"] = m.q.detach().float().mean().item()
             rel = (m.log_q - m.log_q_init).float().abs().mean()
             out[f"{name}.q_rel"] = rel.item()
-            out[f"{name}.q_kappa"] = m.q_kappa.item()
             out[f"{name}.alpha"] = m.alpha.item()
         return out
 
@@ -368,7 +328,6 @@ class CascadedCdlQuantMixin(BatchNormBatchStatsMixin):
         self,
         learning_rate: float,
         train_alpha: bool,
-        train_kappa: bool,
     ) -> tuple[list[dict], set[nn.Parameter]]:
         customized_param_set: set[nn.Parameter] = set()
         buckets: dict[float, list[nn.Parameter]] = {}
@@ -387,15 +346,6 @@ class CascadedCdlQuantMixin(BatchNormBatchStatsMixin):
                 buckets.setdefault(alpha_lr, []).append(m.log_alpha)
             else:
                 m.log_alpha.requires_grad_(False)
-
-            if train_kappa:
-                theta_kappa_lr = m.get_theta_kappa_lr(learning_rate)
-                q_kappa_lr = m.get_q_kappa_lr(learning_rate)
-                buckets.setdefault(theta_kappa_lr, []).append(m.log_theta_kappa)
-                buckets.setdefault(q_kappa_lr, []).append(m.log_q_kappa)
-            else:
-                m.log_theta_kappa.requires_grad_(False)
-                m.log_q_kappa.requires_grad_(False)
 
         groups = [
             {"params": params, "lr": lr, "weight_decay": 0.0}

@@ -2,19 +2,20 @@ import math
 
 import torch
 
+from cdl.core.formulae import cdl_window_width
 from cdl.core.kernel.ccdl.launch import launch_ccdl_bwd, launch_ccdl_fwd
-from cdl.core.kernel.formats.spec import FormatId, get_format
+from cdl.core.kernel.formats.spec import FormatId, format_num_levels, get_format
 from cdl.core.kernel.layout import q_indices_shape, q_indices_shape_2d, reduce_q_grad
 
 
 @torch.library.custom_op("cdl::ccdl_quant_fwd", mutates_args=())
 def ccdl_quant_fwd(
     theta: torch.Tensor,
-    theta_kappa: torch.Tensor,
-    theta_topk: int,
+    theta_kappa: float,
+    theta_width: int,
     q: torch.Tensor,
-    q_kappa: torch.Tensor,
-    q_topk: int,
+    q_kappa: float,
+    q_width: int,
     alpha: torch.Tensor,
     seed: torch.Tensor,
     format_id: int,
@@ -24,10 +25,10 @@ def ccdl_quant_fwd(
     return launch_ccdl_fwd(
         theta,
         theta_kappa,
-        theta_topk,
+        theta_width,
         q,
         q_kappa,
-        q_topk,
+        q_width,
         alpha,
         seed,
         fmt,
@@ -39,10 +40,10 @@ def ccdl_quant_fwd(
 def _ccdl_quant_fwd_fake(
     theta,
     theta_kappa,
-    theta_topk,
+    theta_width,
     q,
     q_kappa,
-    q_topk,
+    q_width,
     alpha,
     seed,
     format_id,
@@ -71,17 +72,15 @@ def _ccdl_quant_fwd_fake(
 def ccdl_quant_bwd(
     grad_proxy: torch.Tensor,
     theta: torch.Tensor,
-    theta_kappa: torch.Tensor,
-    theta_topk: int,
+    theta_kappa: float,
+    theta_width: int,
     q: torch.Tensor,
-    q_kappa: torch.Tensor,
-    q_topk: int,
+    q_kappa: float,
+    q_width: int,
     packed_scale: torch.Tensor,
     alpha: torch.Tensor,
     format_id: int,
     need_dq: bool,
-    need_dkt: bool,
-    need_dkq: bool,
     need_dal: bool,
     block_2d: bool,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -90,18 +89,16 @@ def ccdl_quant_bwd(
         grad_proxy,
         theta,
         theta_kappa,
-        theta_topk,
+        theta_width,
         q,
         q_kappa,
-        q_topk,
+        q_width,
         packed_scale,
         alpha,
         fmt,
+        block_2d,
         need_dq,
-        need_dkt,
-        need_dkq,
         need_dal,
-        block_2d=block_2d,
     )
 
 
@@ -110,16 +107,14 @@ def _ccdl_quant_bwd_fake(
     grad_proxy,
     theta,
     theta_kappa,
-    theta_topk,
+    theta_width,
     q,
     q_kappa,
-    q_topk,
+    q_width,
     packed_scale,
     alpha,
     format_id,
     need_dq,
-    need_dkt,
-    need_dkq,
     need_dal,
     block_2d,
 ):
@@ -136,9 +131,7 @@ def _ccdl_quant_bwd_fake(
     return (
         dtheta,
         theta.new_empty(dq_shape, dtype=torch.float32),
-        theta.new_empty(
-            (3 if (need_dkt or need_dkq or need_dal) else 0,), dtype=torch.float32
-        ),
+        theta.new_empty((), dtype=torch.float32),
     )
 
 
@@ -147,25 +140,34 @@ class CcdlQuantFn(torch.autograd.Function):
     def forward(
         ctx,
         theta: torch.Tensor,
-        theta_kappa_forward: torch.Tensor,
-        theta_kappa_backward: torch.Tensor | None,
-        theta_topk: int,
+        theta_kappa_forward: float,
+        theta_kappa_backward: float | None,
         q: torch.Tensor,
-        q_kappa_forward: torch.Tensor,
-        q_kappa_backward: torch.Tensor | None,
-        q_topk: int,
+        q_kappa_forward: float,
+        q_kappa_backward: float | None,
         alpha: torch.Tensor,
         seed: torch.Tensor,
         format_id: int,
         block_2d: bool,
     ):
+        tn, qn = format_num_levels(format_id)
+        kt_bwd = (
+            theta_kappa_forward
+            if theta_kappa_backward is None
+            else theta_kappa_backward
+        )
+        kq_bwd = q_kappa_forward if q_kappa_backward is None else q_kappa_backward
+        theta_width_fwd = cdl_window_width(theta_kappa_forward, tn)
+        theta_width_bwd = cdl_window_width(kt_bwd, tn)
+        q_width_fwd = cdl_window_width(q_kappa_forward, qn)
+        q_width_bwd = cdl_window_width(kq_bwd, qn)
         packed_theta, packed_scale = ccdl_quant_fwd(
             theta,
             theta_kappa_forward,
-            theta_topk,
+            theta_width_fwd,
             q,
             q_kappa_forward,
-            q_topk,
+            q_width_fwd,
             alpha,
             seed,
             format_id,
@@ -173,75 +175,44 @@ class CcdlQuantFn(torch.autograd.Function):
         )
         # Only the u8 scale byte is kept for backward; the kernel rebuilds the
         # block scale from it (no fp32 ``s`` tensor).
-        ctx.save_for_backward(
-            theta,
-            theta_kappa_forward,
-            theta_kappa_backward,
-            q,
-            q_kappa_forward,
-            q_kappa_backward,
-            packed_scale,
-            alpha,
-        )
+        ctx.save_for_backward(theta, q, packed_scale, alpha)
         ctx.format_id = format_id
-        ctx.topk = (theta_topk, q_topk)
+        ctx.kappas = (kt_bwd, kq_bwd)
+        ctx.widths = (theta_width_bwd, q_width_bwd)
         ctx.block_2d = block_2d
         carrier = theta.new_zeros(()).expand(theta.shape)
         return packed_theta, packed_scale, carrier
 
     @staticmethod
     def backward(ctx, g_packed_theta, g_packed_scale, g_proxy):
-        (
-            theta,
-            theta_kappa_forward,
-            theta_kappa_backward,
-            q,
-            q_kappa_forward,
-            q_kappa_backward,
-            packed_scale,
-            alpha,
-        ) = ctx.saved_tensors
-        theta_topk, q_topk = ctx.topk
-        # None means coupled mode: reuse forward kappa and route its gradient back.
-        coupled_kt = theta_kappa_backward is None
-        coupled_kq = q_kappa_backward is None
-        kt_bwd = theta_kappa_forward if coupled_kt else theta_kappa_backward
-        kq_bwd = q_kappa_forward if coupled_kq else q_kappa_backward
-        need_q = ctx.needs_input_grad[4]
-        need_dkt = ctx.needs_input_grad[1] if coupled_kt else ctx.needs_input_grad[2]
-        need_dkq = ctx.needs_input_grad[5] if coupled_kq else ctx.needs_input_grad[6]
-        need_dal = ctx.needs_input_grad[8]
-        dtheta, dq, scalars = ccdl_quant_bwd(
+        theta, q, packed_scale, alpha = ctx.saved_tensors
+        kt_bwd, kq_bwd = ctx.kappas
+        theta_width_bwd, q_width_bwd = ctx.widths
+        need_q = ctx.needs_input_grad[3]
+        need_dal = ctx.needs_input_grad[6]
+        dtheta, dq, dal = ccdl_quant_bwd(
             g_proxy.contiguous(),
             theta,
             kt_bwd,
-            theta_topk,
+            theta_width_bwd,
             q,
             kq_bwd,
-            q_topk,
+            q_width_bwd,
             packed_scale,
             alpha,
             ctx.format_id,
             need_q,
-            need_dkt,
-            need_dkq,
             need_dal,
             ctx.block_2d,
         )
-        dkt_fwd = scalars[0] if (coupled_kt and need_dkt) else None
-        dkt_bwd = scalars[0] if ((not coupled_kt) and need_dkt) else None
-        dkq_fwd = scalars[1] if (coupled_kq and need_dkq) else None
-        dkq_bwd = scalars[1] if ((not coupled_kq) and need_dkq) else None
         return (
             dtheta.reshape(theta.shape),
-            dkt_fwd,
-            dkt_bwd,
+            None,
             None,
             reduce_q_grad(dq, theta, q, ctx.block_2d) if need_q else None,
-            dkq_fwd,
-            dkq_bwd,
             None,
-            scalars[2] if need_dal else None,
+            None,
+            dal if need_dal else None,
             None,
             None,
             None,
@@ -250,13 +221,11 @@ class CcdlQuantFn(torch.autograd.Function):
 
 def ccdl_quant(
     theta: torch.Tensor,
-    theta_kappa_forward: torch.Tensor,
-    theta_kappa_backward: torch.Tensor | None,
-    theta_topk: int,
+    theta_kappa_forward: float,
+    theta_kappa_backward: float | None,
     q: torch.Tensor,
-    q_kappa_forward: torch.Tensor,
-    q_kappa_backward: torch.Tensor | None,
-    q_topk: int,
+    q_kappa_forward: float,
+    q_kappa_backward: float | None,
     alpha: torch.Tensor,
     seed: torch.Tensor,
     format_id: int,
@@ -264,13 +233,11 @@ def ccdl_quant(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     return CcdlQuantFn.apply(
         theta,
-        theta_kappa_forward,
-        theta_kappa_backward,
-        theta_topk,
+        float(theta_kappa_forward),
+        None if theta_kappa_backward is None else float(theta_kappa_backward),
         q,
-        q_kappa_forward,
-        q_kappa_backward,
-        q_topk,
+        float(q_kappa_forward),
+        None if q_kappa_backward is None else float(q_kappa_backward),
         alpha,
         seed,
         int(format_id),

@@ -9,13 +9,11 @@ from cdl.core.kernel.formats.spec import FormatId
 
 def nvfp4_ccdl_quant(
     theta: torch.Tensor,
-    theta_kappa_forward: torch.Tensor,
-    theta_kappa_backward: torch.Tensor | None,
-    theta_topk: int,
+    theta_kappa_forward: float,
+    theta_kappa_backward: float | None,
     q: torch.Tensor,
-    q_kappa_forward: torch.Tensor,
-    q_kappa_backward: torch.Tensor | None,
-    q_topk: int,
+    q_kappa_forward: float,
+    q_kappa_backward: float | None,
     alpha: torch.Tensor,
     seed: torch.Tensor,
     block_2d: bool,
@@ -24,11 +22,9 @@ def nvfp4_ccdl_quant(
         theta,
         theta_kappa_forward,
         theta_kappa_backward,
-        theta_topk,
         q,
         q_kappa_forward,
         q_kappa_backward,
-        q_topk,
         alpha,
         seed,
         FormatId.NVFP4,
@@ -38,13 +34,11 @@ def nvfp4_ccdl_quant(
 
 def mxfp4_ccdl_quant(
     theta: torch.Tensor,
-    theta_kappa_forward: torch.Tensor,
-    theta_kappa_backward: torch.Tensor | None,
-    theta_topk: int,
+    theta_kappa_forward: float,
+    theta_kappa_backward: float | None,
     q: torch.Tensor,
-    q_kappa_forward: torch.Tensor,
-    q_kappa_backward: torch.Tensor | None,
-    q_topk: int,
+    q_kappa_forward: float,
+    q_kappa_backward: float | None,
     alpha: torch.Tensor,
     seed: torch.Tensor,
     block_2d: bool,
@@ -53,11 +47,9 @@ def mxfp4_ccdl_quant(
         theta,
         theta_kappa_forward,
         theta_kappa_backward,
-        theta_topk,
         q,
         q_kappa_forward,
         q_kappa_backward,
-        q_topk,
         alpha,
         seed,
         FormatId.MXFP4,
@@ -67,13 +59,11 @@ def mxfp4_ccdl_quant(
 
 def mxfp8_ccdl_quant(
     theta: torch.Tensor,
-    theta_kappa_forward: torch.Tensor,
-    theta_kappa_backward: torch.Tensor | None,
-    theta_topk: int,
+    theta_kappa_forward: float,
+    theta_kappa_backward: float | None,
     q: torch.Tensor,
-    q_kappa_forward: torch.Tensor,
-    q_kappa_backward: torch.Tensor | None,
-    q_topk: int,
+    q_kappa_forward: float,
+    q_kappa_backward: float | None,
     alpha: torch.Tensor,
     seed: torch.Tensor,
     block_2d: bool,
@@ -82,11 +72,9 @@ def mxfp8_ccdl_quant(
         theta,
         theta_kappa_forward,
         theta_kappa_backward,
-        theta_topk,
         q,
         q_kappa_forward,
         q_kappa_backward,
-        q_topk,
         alpha,
         seed,
         FormatId.MXFP8,
@@ -96,10 +84,9 @@ def mxfp8_ccdl_quant(
 
 def nvfp4_ecdl_quant(
     theta: torch.Tensor,
-    kappa_forward: torch.Tensor,
-    kappa_backward: torch.Tensor | None,
+    kappa_forward: float,
+    kappa_backward: float | None,
     seed: torch.Tensor,
-    theta_topk: int,
     block_2d: bool,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     return ecdl_quant(
@@ -108,7 +95,6 @@ def nvfp4_ecdl_quant(
         kappa_backward,
         seed,
         FormatId.NVFP4,
-        theta_topk,
         "nvidia",
         block_2d,
     )
@@ -116,10 +102,9 @@ def nvfp4_ecdl_quant(
 
 def mxfp4_ecdl_quant(
     theta: torch.Tensor,
-    kappa_forward: torch.Tensor,
-    kappa_backward: torch.Tensor | None,
+    kappa_forward: float,
+    kappa_backward: float | None,
     seed: torch.Tensor,
-    theta_topk: int,
     block_2d: bool,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     return ecdl_quant(
@@ -128,7 +113,6 @@ def mxfp4_ecdl_quant(
         kappa_backward,
         seed,
         FormatId.MXFP4,
-        theta_topk,
         "ocp",
         block_2d,
     )
@@ -136,10 +120,9 @@ def mxfp4_ecdl_quant(
 
 def mxfp8_ecdl_quant(
     theta: torch.Tensor,
-    kappa_forward: torch.Tensor,
-    kappa_backward: torch.Tensor | None,
+    kappa_forward: float,
+    kappa_backward: float | None,
     seed: torch.Tensor,
-    theta_topk: int,
     block_2d: bool,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     return ecdl_quant(
@@ -148,7 +131,6 @@ def mxfp8_ecdl_quant(
         kappa_backward,
         seed,
         FormatId.MXFP8,
-        theta_topk,
         "ocp",
         block_2d,
     )

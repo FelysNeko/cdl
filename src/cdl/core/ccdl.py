@@ -4,54 +4,47 @@ from cdl.api.format import Format
 from cdl.core import formulae
 
 
-def cdl_topk_forward(
+def cdl_forward(
     theta: torch.Tensor,
     f: Format,
     q: torch.Tensor,
-    kappa_forward: torch.Tensor,
-    kappa_backward: torch.Tensor | None,
-    topk: int,
+    kappa_forward: float,
+    kappa_backward: float | None,
     companded: bool,
     num_quantized_params: int | None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
-    topk_pmf, topk_indices = formulae.topk_cpmf(
-        theta, f, q, kappa_forward, topk, companded
-    )
+    pmf, indices = formulae.cpmf(theta, f, q, kappa_forward, companded)
 
     entropies = None
     if num_quantized_params is not None:
-        entropies = formulae.topk_mpmf_entropy(
-            topk_pmf,
-            topk_indices,
+        entropies = formulae.mpmf_entropy(
+            pmf,
+            indices,
             f.n,
             num_quantized_params,
         )
 
     if kappa_backward is None:
-        proxy_pmf, proxy_indices = topk_pmf, topk_indices
+        proxy_pmf, proxy_indices = pmf, indices
     else:
-        proxy_pmf, proxy_indices = formulae.topk_cpmf(
-            theta, f, q, kappa_backward, topk, companded
-        )
+        proxy_pmf, proxy_indices = formulae.cpmf(theta, f, q, kappa_backward, companded)
 
-    proxy = formulae.topk_q_d(f.level, q, proxy_pmf, proxy_indices)
-    chosen = formulae.topk_q_p_indices(topk_pmf, topk_indices)
+    proxy = formulae.q_d(f.level, q, proxy_pmf, proxy_indices)
+    chosen = formulae.q_p_indices(pmf, indices)
 
     return chosen, proxy.to(theta.dtype), entropies
 
 
-def cascaded_cdl_topk_forward(
+def cascaded_cdl_forward(
     theta: torch.Tensor,
     theta_format: Format,
-    theta_kappa_forward: torch.Tensor,
-    theta_kappa_backward: torch.Tensor | None,
-    theta_topk: int,
+    theta_kappa_forward: float,
+    theta_kappa_backward: float | None,
     theta_num_quantized_params: int | None,
     q: torch.Tensor,
     q_format: Format,
-    q_kappa_forward: torch.Tensor,
-    q_kappa_backward: torch.Tensor | None,
-    q_topk: int,
+    q_kappa_forward: float,
+    q_kappa_backward: float | None,
     q_num_quantized_params: int | None,
     alpha: torch.Tensor,
     companded: bool,
@@ -62,25 +55,23 @@ def cascaded_cdl_topk_forward(
     torch.Tensor | None,
     torch.Tensor | None,
 ]:
-    q_indices, q_proxy, q_entropies = cdl_topk_forward(
+    q_indices, q_proxy, q_entropies = cdl_forward(
         q,
         q_format,
         torch.ones(()),
         q_kappa_forward,
         q_kappa_backward,
-        q_topk,
         companded,
         q_num_quantized_params,
     )
     q_hat = q_format.level[q_indices]
     proxied_q_hat = q_proxy + (q_hat - q_proxy).detach()
-    theta_indices, grad_proxy, theta_entropies = cdl_topk_forward(
+    theta_indices, grad_proxy, theta_entropies = cdl_forward(
         theta,
         theta_format,
         proxied_q_hat * alpha,
         theta_kappa_forward,
         theta_kappa_backward,
-        theta_topk,
         companded,
         theta_num_quantized_params,
     )

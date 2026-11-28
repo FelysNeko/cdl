@@ -84,7 +84,6 @@ class Nvfp4ExtendedCdlQuantForActivation(ExtendedCdlQuantForActivation):
         self,
         input_shape: Sequence[int],
         block_dims: Sequence[bool],
-        theta_topk: int,
         dtype: torch.dtype,
         kappa_forward: float,
         kappa_backward: float | None = None,
@@ -94,7 +93,6 @@ class Nvfp4ExtendedCdlQuantForActivation(ExtendedCdlQuantForActivation):
             input_shape,
             block_dims,
             E2M1SingleZero(dtype),
-            theta_topk,
             UE4M3ExcludeZero(dtype),
             16,
             kappa_forward,
@@ -146,10 +144,9 @@ class Nvfp4ExtendedCdlQuantForActivation(ExtendedCdlQuantForActivation):
         self.kernel_seed.add_(1)
         packed_theta, packed_scale, grad_proxy, global_scale = nvfp4_ecdl_quant(
             theta,
-            self.kappa,
+            self.kappa_forward,
             self.kappa_backward,
             self.kernel_seed,
-            self.theta_topk,
             self.triton_block_2d,
         )
 
@@ -233,10 +230,9 @@ class Nvfp4ExtendedCdlQuantForWeight(ExtendedCdlQuantForWeight):
         self.kernel_seed.add_(1)
         packed_theta, packed_scale, grad_proxy, global_scale = nvfp4_ecdl_quant(
             theta,
-            self.kappa,
+            self.kappa_forward,
             self.kappa_backward,
             self.kernel_seed,
-            self.theta_topk,
             self.triton_block_2d,
         )
 

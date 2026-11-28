@@ -4,11 +4,10 @@ from dataclasses import dataclass
 from typing import Literal
 
 import torch
-from torch import nn
 
 from cdl.api.format import Format
 from cdl.api.quant import QTensor, Quant
-from cdl.core.ecdl import extended_cdl_topk_forward, extended_nearest_round
+from cdl.core.ecdl import extended_cdl_forward, extended_nearest_round
 from cdl.model.components.quant.block import (
     group_blocks_by_dims,
     ungroup_blocks,
@@ -73,7 +72,6 @@ class ExtendedCdlQuant(Quant):
         input_shape: Sequence[int],
         block_dims: Sequence[bool],
         theta_format: Format,
-        theta_topk: int,
         q_format: Format,
         block_size: int,
         kappa_forward: float,
@@ -88,27 +86,14 @@ class ExtendedCdlQuant(Quant):
                 f"expected block_dims of length {len(input_shape)}, got {len(self.block_dims)}"
             )
         self.theta_format = theta_format
-        self.theta_topk = theta_topk
         self.q_format = q_format
         self.block_size = block_size
         self.num_quantized_params = math.prod(input_shape)
         self.scale_mode = scale_mode
 
-        self.log_kappa = nn.Parameter(torch.full((), math.log(kappa_forward)))
-        if kappa_backward is not None:
-            self.register_buffer(
-                "kappa_backward",
-                torch.tensor(kappa_backward, dtype=torch.float32),
-                persistent=False,
-            )
-        else:
-            self.register_buffer("kappa_backward", None, persistent=False)
-
+        self.kappa_forward = kappa_forward
+        self.kappa_backward = kappa_backward
         self.bypassing = False
-
-    @property
-    def kappa(self) -> torch.Tensor:
-        return self.log_kappa.exp()
 
     def group_tensor_into_blocks(
         self, x: torch.Tensor
@@ -138,18 +123,15 @@ class ExtendedCdlQuant(Quant):
 
     def training_forward(self, x: torch.Tensor) -> QTensor:
         theta, block_mask, orig_shape = self.group_tensor_into_blocks(x)
-        theta_indices, q_indices, grad_proxy, global_scale, _ = (
-            extended_cdl_topk_forward(
-                theta,
-                block_mask,
-                self.theta_format,
-                self.theta_topk,
-                self.q_format,
-                self.kappa,
-                self.kappa_backward,
-                True,
-                self.scale_mode,
-            )
+        theta_indices, q_indices, grad_proxy, global_scale, _ = extended_cdl_forward(
+            theta,
+            block_mask,
+            self.theta_format,
+            self.q_format,
+            self.kappa_forward,
+            self.kappa_backward,
+            True,
+            self.scale_mode,
         )
         return self.tensor(
             self.theta_format,
@@ -189,7 +171,6 @@ class ExtendedCdlQuantForActivation(ExtendedCdlQuant):
         input_shape: Sequence[int],
         block_dims: Sequence[bool],
         theta_format: Format,
-        theta_topk: int,
         q_format: Format,
         block_size: int,
         kappa_forward: float,
@@ -200,7 +181,6 @@ class ExtendedCdlQuantForActivation(ExtendedCdlQuant):
             input_shape,
             block_dims,
             theta_format,
-            theta_topk,
             q_format,
             block_size,
             kappa_forward,
@@ -225,7 +205,6 @@ class ExtendedCdlQuantForWeight(ExtendedCdlQuant):
             tuple(weight.shape),
             block_dims,
             theta_format,
-            theta_format.n,
             q_format,
             block_size,
             kappa_forward,
@@ -248,40 +227,3 @@ class ExtendedCdlQuantMixin(BatchNormBatchStatsMixin):
             for m in self.modules()
             if isinstance(m, ExtendedCdlQuantForActivation)
         )
-
-    @torch.no_grad()
-    def extended_cdl_quant_stats(self) -> dict[str, float]:
-        out: dict[str, float] = {}
-        for name, m in self.named_modules():
-            if not isinstance(m, ExtendedCdlQuant):
-                continue
-            name = name.removeprefix("_orig_mod.")
-            out[f"{name}.kappa"] = m.kappa.item()
-        return out
-
-    @torch.no_grad()
-    def extended_cdl_get_param_groups(
-        self,
-        learning_rate: float,
-        train_kappa: bool,
-    ) -> tuple[list[dict], set[nn.Parameter]]:
-        customized_param_set: set[nn.Parameter] = set()
-        params: list[nn.Parameter] = []
-
-        for m in self.modules():
-            if not isinstance(m, ExtendedCdlQuant):
-                continue
-
-            customized_param_set.update(m.parameters())
-
-            if train_kappa:
-                params.append(m.log_kappa)
-            else:
-                m.log_kappa.requires_grad_(False)
-
-        groups = (
-            [{"params": params, "lr": learning_rate, "weight_decay": 0.0}]
-            if params
-            else []
-        )
-        return groups, customized_param_set

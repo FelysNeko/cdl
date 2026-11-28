@@ -29,10 +29,10 @@ def _1d_buckets(m: int, nb: int) -> tuple[int, int]:
 
 def _launch_ecdl_fwd_2d(
     theta: torch.Tensor,
-    theta_kappa: torch.Tensor,
+    theta_kappa: float,
     seed: torch.Tensor,
     fmt: FormatSpec,
-    theta_topk: int,
+    width: int,
     scale_mode: str,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     flat, lead, m, nb_r, nb_c, tpb = flatten_theta_2d(theta)
@@ -91,7 +91,7 @@ def _launch_ecdl_fwd_2d(
             nb_c,
             fmt.q_ordinal,
             fmt.theta_ordinal,
-            TOPK=theta_topk,
+            WIDTH=width,
             TPB=tpb,
             TN=fmt.tn,
             QN=fmt.qn,
@@ -110,17 +110,15 @@ def _launch_ecdl_fwd_2d(
 
 def launch_ecdl_fwd(
     theta: torch.Tensor,
-    theta_kappa: torch.Tensor,
+    theta_kappa: float,
     seed: torch.Tensor,
     fmt: FormatSpec,
-    theta_topk: int,
+    width: int,
     block_2d: bool,
     scale_mode: str = "nvidia",
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     if block_2d:
-        return _launch_ecdl_fwd_2d(
-            theta, theta_kappa, seed, fmt, theta_topk, scale_mode
-        )
+        return _launch_ecdl_fwd_2d(theta, theta_kappa, seed, fmt, width, scale_mode)
 
     flat, lead, m, nb, tpb = flatten_theta(theta)
     k = nb * tpb
@@ -182,7 +180,7 @@ def launch_ecdl_fwd(
             nb,
             fmt.q_ordinal,
             fmt.theta_ordinal,
-            TOPK=theta_topk,
+            WIDTH=width,
             TPB=tpb,
             TN=fmt.tn,
             QN=fmt.qn,
@@ -204,12 +202,11 @@ def _launch_ecdl_bwd_2d(
     grad_proxy: torch.Tensor,
     theta: torch.Tensor,
     packed_scale: torch.Tensor,
-    kappa_backward: torch.Tensor,
+    kappa_backward: float,
     alpha: torch.Tensor,
     fmt: FormatSpec,
-    theta_topk: int,
-    need_dkappa: bool,
-) -> tuple[torch.Tensor, torch.Tensor]:
+    width: int,
+) -> torch.Tensor:
     flat, _lead, m, nb_r, nb_c, tpb = flatten_theta_2d(theta)
     h = nb_r * tpb
     k = nb_c * tpb
@@ -218,11 +215,6 @@ def _launch_ecdl_bwd_2d(
 
     dtheta = theta.new_empty((m, h, k), dtype=theta.dtype)
     ntiles = m * nb_r * nb_c
-    partials = (
-        torch.empty((ntiles, 2), dtype=torch.float32, device=theta.device)
-        if need_dkappa
-        else alpha
-    )
     if ntiles > 0:
         _ecdl_bwd_2d[(ntiles,)](
             g,
@@ -234,39 +226,31 @@ def _launch_ecdl_bwd_2d(
             kappa_backward,
             alpha,
             dtheta,
-            partials,
             h,
             k,
             nb_r,
             nb_c,
             fmt.theta_ordinal,
-            TOPK=theta_topk,
+            WIDTH=width,
             TPB=tpb,
             TN=fmt.tn,
             SCALE_BIAS=fmt.scale_bias,
-            COMPUTE_SCALARS=need_dkappa,
             num_warps=4,
         )
-    scalars = (
-        partials.sum(0)
-        if need_dkappa
-        else torch.empty(0, dtype=torch.float32, device=theta.device)
-    )
-    return dtheta, scalars
+    return dtheta
 
 
 def launch_ecdl_bwd(
     grad_proxy: torch.Tensor,
     theta: torch.Tensor,
     packed_scale: torch.Tensor,
-    kappa_backward: torch.Tensor,
+    kappa_backward: float,
     alpha: torch.Tensor,
     fmt: FormatSpec,
-    theta_topk: int,
+    width: int,
     block_2d: bool,
     scale_mode: str = "nvidia",
-    need_dkappa: bool = True,
-) -> tuple[torch.Tensor, torch.Tensor]:
+) -> torch.Tensor:
     if block_2d:
         return _launch_ecdl_bwd_2d(
             grad_proxy,
@@ -275,8 +259,7 @@ def launch_ecdl_bwd(
             kappa_backward,
             alpha,
             fmt,
-            theta_topk,
-            need_dkappa,
+            width,
         )
 
     flat, _lead, m, nb, tpb = flatten_theta(theta)
@@ -285,11 +268,6 @@ def launch_ecdl_bwd(
     ps_flat = packed_scale.reshape(m, nb)
 
     dtheta = theta.new_empty((m, k), dtype=theta.dtype)
-    partials = (
-        torch.zeros((256, 2), dtype=torch.float32, device=theta.device)
-        if need_dkappa
-        else torch.empty(1, dtype=torch.float32, device=theta.device)
-    )
     if m > 0 and nb > 0:
         rows_bucket, nb_bucket = _1d_buckets(m, nb)
         _ecdl_bwd[
@@ -304,23 +282,16 @@ def launch_ecdl_bwd(
             kappa_backward,
             alpha,
             dtheta,
-            partials,
             m,
             k,
             nb,
             k,
             fmt.theta_ordinal,
-            TOPK=theta_topk,
+            WIDTH=width,
             TPB=tpb,
             TN=fmt.tn,
             ROWS_BUCKET=rows_bucket,
             NB_BUCKET=nb_bucket,
             SCALE_BIAS=fmt.scale_bias,
-            COMPUTE_SCALARS=need_dkappa,
         )
-    scalars = (
-        partials.sum(0)
-        if need_dkappa
-        else torch.empty(0, dtype=torch.float32, device=theta.device)
-    )
-    return dtheta, scalars
+    return dtheta

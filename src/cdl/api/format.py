@@ -34,20 +34,12 @@ class Format(nn.Module, abc.ABC):
         i = self.ordinal(theta / q)
         return self.level[i.long()] * q
 
-    def window(self, v: torch.Tensor, topk: int) -> tuple[torch.Tensor, torch.Tensor]:
-        assert 0 < topk <= self.n
-
+    def compand(self, v: torch.Tensor) -> torch.Tensor:
         key = self.ordinal(v)
         assert self.n - 1 <= torch.iinfo(key.dtype).max
-
-        with torch.no_grad():
-            start = torch.where(key < topk // 2, 0, key - topk // 2).clamp_(
-                max=self.n - topk
-            )
 
         index = key.long()
         key_level = self.level[index]
         left = torch.where(key == 0, 0, key - 1).long()
         gap = torch.where(v >= key_level, self.gap[index], self.gap[left])
-        cont_pos = index.float() + (v - key_level) / gap
-        return cont_pos, start
+        return index.float() + (v - key_level) / gap

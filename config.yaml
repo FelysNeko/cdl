@@ -23,8 +23,6 @@ model:
   kv_kappa: 16.0
   kv_kappa_bwd: 2.0
   kv_q_kappa_bwd: null
-  theta_topk: 5
-  q_topk: 5
   block_size: 16
   weight_block_2d: true
   low_precision_backward: true
@@ -62,7 +60,6 @@ train:
     - 0.95
   grad_clip: 1.0
   train_alpha: false
-  train_kappa: false
   quant_adamw_lr: 3.0e-4
   gradient_checkpointing: false
   fp32_master_weights: true

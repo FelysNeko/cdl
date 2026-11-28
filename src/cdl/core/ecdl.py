@@ -8,38 +8,33 @@ from cdl.api.format import Format
 from cdl.core import formulae
 
 
-def cdl_topk_forward(
+def cdl_forward(
     theta: torch.Tensor,
     f: Format,
     q: torch.Tensor,
-    kappa_forward: torch.Tensor,
-    kappa_backward: torch.Tensor | None,
-    topk: int,
+    kappa_forward: float,
+    kappa_backward: float | None,
     companded: bool,
     num_quantized_params: int | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
-    topk_pmf, topk_indices = formulae.topk_cpmf(
-        theta, f, q, kappa_forward, topk, companded
-    )
+    pmf, indices = formulae.cpmf(theta, f, q, kappa_forward, companded)
 
     entropies = None
     if num_quantized_params is not None:
-        entropies = formulae.topk_mpmf_entropy(
-            topk_pmf,
-            topk_indices,
+        entropies = formulae.mpmf_entropy(
+            pmf,
+            indices,
             f.n,
             num_quantized_params,
         )
 
     if kappa_backward is None:
-        proxy_pmf, proxy_indices = topk_pmf, topk_indices
+        proxy_pmf, proxy_indices = pmf, indices
     else:
-        proxy_pmf, proxy_indices = formulae.topk_cpmf(
-            theta, f, q, kappa_backward, topk, companded
-        )
+        proxy_pmf, proxy_indices = formulae.cpmf(theta, f, q, kappa_backward, companded)
 
-    proxy = formulae.topk_q_d(f.level, q, proxy_pmf, proxy_indices)
-    chosen = formulae.topk_q_p_indices(topk_pmf, topk_indices)
+    proxy = formulae.q_d(f.level, q, proxy_pmf, proxy_indices)
+    chosen = formulae.q_p_indices(pmf, indices)
 
     return chosen, proxy.to(theta.dtype), entropies
 
@@ -99,14 +94,13 @@ def compute_scale(
     raise ValueError(f"unknown scale mode {mode!r}")
 
 
-def extended_cdl_topk_forward(
+def extended_cdl_forward(
     theta: torch.Tensor,
     block_mask: Sequence[bool],
     theta_format: Format,
-    theta_topk: int,
     q_format: Format,
-    kappa_forward: torch.Tensor,
-    kappa_backward: torch.Tensor | None,
+    kappa_forward: float,
+    kappa_backward: float | None,
     companded: bool,
     mode: Literal["ocp", "nvidia"],
     num_quantized_params: int | None = None,
@@ -122,13 +116,12 @@ def extended_cdl_topk_forward(
     )
     q_hat = q_format.level[q_indices.long()]
 
-    theta_indices, grad_proxy, entropies = cdl_topk_forward(
+    theta_indices, grad_proxy, entropies = cdl_forward(
         theta,
         theta_format,
         q_hat * global_scale,
         kappa_forward,
         kappa_backward,
-        theta_topk,
         companded,
         num_quantized_params,
     )

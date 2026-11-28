@@ -57,7 +57,6 @@ def build_variant_configs(
             betas=[0.9, 0.95],
             grad_clip=1.0,
             train_alpha=False,
-            train_kappa=False,
             quant_adamw_lr=quant_lr,
             gradient_checkpointing=gradient_checkpointing,
             fp32_master_weights=True,
@@ -73,8 +72,6 @@ def build_variant_configs(
         "weight_kappa_end": None,
         "activation_kappa": 16.0,
         "kv_kappa": 16.0,
-        "theta_topk": 5,
-        "q_topk": 5,
         "block_size": 16,
         "weight_block_2d": True,
         "low_precision_backward": True,
@@ -129,9 +126,7 @@ def build_variant_configs(
     }
 
 
-def compute_grad_accum(
-    batch_size: int, seq_length: int, tokens_per_iter: int
-) -> int:
+def compute_grad_accum(batch_size: int, seq_length: int, tokens_per_iter: int) -> int:
     """Infer gradient accumulation steps from batch_size, seq_length, and tokens/iter."""
     if batch_size <= 0:
         raise ValueError(f"batch_size must be > 0, got {batch_size}")
@@ -174,8 +169,12 @@ def parse_args() -> argparse.Namespace:
         default=16384,
         help="Tokens per optimizer step (used to infer grad_accum)",
     )
-    parser.add_argument("--warmup-steps", type=int, default=3, help="Untimed warmup steps")
-    parser.add_argument("--steps", type=int, default=10, help="Measured optimizer steps")
+    parser.add_argument(
+        "--warmup-steps", type=int, default=3, help="Untimed warmup steps"
+    )
+    parser.add_argument(
+        "--steps", type=int, default=10, help="Measured optimizer steps"
+    )
     parser.add_argument("--compile", action="store_true", help="Enable torch.compile")
     parser.add_argument(
         "--gradient-checkpointing",
@@ -271,7 +270,11 @@ def main() -> None:
 
     synthetic_batches = [
         torch.randint(
-            0, vocab_size, (args.batch_size, args.seq_length), device=device, dtype=torch.long
+            0,
+            vocab_size,
+            (args.batch_size, args.seq_length),
+            device=device,
+            dtype=torch.long,
         )
         for _ in range(grad_accum)
     ]

@@ -113,6 +113,22 @@ def _build(fmt_id: FormatId, device: torch.device) -> FormatSpec:
     raise ValueError(f"unknown format id {fmt_id!r}")
 
 
+_NUM_LEVELS: dict[FormatId, tuple[int, int]] = {
+    FormatId.NVFP4: (15, 127),
+    FormatId.MXFP4: (15, 255),
+    FormatId.MXFP8: (241, 255),
+}
+
+
+def format_num_levels(format_id: int) -> tuple[int, int]:
+    """Return ``(theta_n, q_n)`` for ``format_id`` without touching GPU tables."""
+    fmt_id = FormatId(format_id)
+    levels = _NUM_LEVELS.get(fmt_id)
+    if levels is None:
+        raise ValueError(f"unknown format id {fmt_id!r}")
+    return levels
+
+
 _CACHE: dict[tuple[FormatId, torch.device], FormatSpec] = {}
 
 

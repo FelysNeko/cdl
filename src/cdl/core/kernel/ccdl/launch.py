@@ -24,11 +24,11 @@ def _ccdl_buckets(m: int, nb: int) -> tuple[int, int]:
 
 def _launch_ccdl_fwd_2d(
     theta: torch.Tensor,
-    theta_kappa: torch.Tensor,
-    theta_topk: int,
+    theta_kappa: float,
+    theta_width: int,
     q: torch.Tensor,
-    q_kappa: torch.Tensor,
-    q_topk: int,
+    q_kappa: float,
+    q_width: int,
     alpha: torch.Tensor,
     seed: torch.Tensor,
     fmt: FormatSpec,
@@ -69,9 +69,9 @@ def _launch_ccdl_fwd_2d(
             nb_c,
             TPB=tpb,
             TN=fmt.tn,
-            TOPK=theta_topk,
+            TW=theta_width,
             QN=fmt.qn,
-            QT=q_topk,
+            QW=q_width,
             SCALE_BIAS=fmt.scale_bias,
             num_warps=4,
         )
@@ -88,11 +88,11 @@ def _launch_ccdl_fwd_2d(
 
 def launch_ccdl_fwd(
     theta: torch.Tensor,
-    theta_kappa: torch.Tensor,
-    theta_topk: int,
+    theta_kappa: float,
+    theta_width: int,
     q: torch.Tensor,
-    q_kappa: torch.Tensor,
-    q_topk: int,
+    q_kappa: float,
+    q_width: int,
     alpha: torch.Tensor,
     seed: torch.Tensor,
     fmt: FormatSpec,
@@ -102,10 +102,10 @@ def launch_ccdl_fwd(
         return _launch_ccdl_fwd_2d(
             theta,
             theta_kappa,
-            theta_topk,
+            theta_width,
             q,
             q_kappa,
-            q_topk,
+            q_width,
             alpha,
             seed,
             fmt,
@@ -145,9 +145,9 @@ def launch_ccdl_fwd(
             NB_BUCKET=nb_bucket,
             TPB=tpb,
             TN=fmt.tn,
-            TOPK=theta_topk,
+            TW=theta_width,
             QN=fmt.qn,
-            QT=q_topk,
+            QW=q_width,
             SCALE_BIAS=fmt.scale_bias,
         )
 
@@ -164,17 +164,15 @@ def launch_ccdl_fwd(
 def _launch_ccdl_bwd_2d(
     grad_proxy: torch.Tensor,
     theta: torch.Tensor,
-    theta_kappa: torch.Tensor,
-    theta_topk: int,
+    theta_kappa: float,
+    theta_width: int,
     q: torch.Tensor,
-    q_kappa: torch.Tensor,
-    q_topk: int,
+    q_kappa: float,
+    q_width: int,
     packed_scale: torch.Tensor,
     alpha: torch.Tensor,
     fmt: FormatSpec,
     need_dq: bool = True,
-    need_dkt: bool = True,
-    need_dkq: bool = True,
     need_dal: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     flat, lead, m, nb_r, nb_c, tpb = flatten_theta_2d(theta)
@@ -186,15 +184,14 @@ def _launch_ccdl_bwd_2d(
     ps_flat = packed_scale.reshape(-1, nb_r, nb_c).contiguous()
 
     dtheta = theta.new_empty((m, h, k), dtype=theta.dtype)
-    need_scalars = need_dkt or need_dkq or need_dal
     dq = (
         torch.empty((m, nb_r, nb_c), dtype=torch.float32, device=theta.device)
         if need_dq
         else torch.empty(0, dtype=torch.float32, device=theta.device)
     )
     partials = (
-        torch.empty((ntiles, 3), dtype=torch.float32, device=theta.device)
-        if need_scalars
+        torch.empty((ntiles,), dtype=torch.float32, device=theta.device)
+        if need_dal
         else torch.empty(1, dtype=torch.float32, device=theta.device)
     )
     if ntiles > 0:
@@ -223,57 +220,46 @@ def _launch_ccdl_bwd_2d(
             nb_c,
             TPB=tpb,
             TN=fmt.tn,
-            TOPK=theta_topk,
+            TW=theta_width,
             QN=fmt.qn,
-            QT=q_topk,
+            QW=q_width,
             SCALE_BIAS=fmt.scale_bias,
             NEED_DQ=need_dq,
-            NEED_DKT=need_dkt,
-            NEED_DKQ=need_dkq,
             NEED_DAL=need_dal,
             num_warps=4,
         )
-    scalars = (
-        partials.sum(0)
-        if need_scalars
-        else torch.empty(0, dtype=torch.float32, device=theta.device)
-    )
-    return dtheta, dq, scalars
+    dal = partials.sum() if need_dal else theta.new_empty((), dtype=torch.float32)
+    return dtheta, dq, dal
 
 
 def launch_ccdl_bwd(
     grad_proxy: torch.Tensor,
     theta: torch.Tensor,
-    theta_kappa: torch.Tensor,
-    theta_topk: int,
+    theta_kappa: float,
+    theta_width: int,
     q: torch.Tensor,
-    q_kappa: torch.Tensor,
-    q_topk: int,
+    q_kappa: float,
+    q_width: int,
     packed_scale: torch.Tensor,
     alpha: torch.Tensor,
     fmt: FormatSpec,
-    need_dq: bool = True,
-    need_dkt: bool = True,
-    need_dkq: bool = True,
-    need_dal: bool = True,
-    *,
     block_2d: bool,
+    need_dq: bool = True,
+    need_dal: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     if block_2d:
         return _launch_ccdl_bwd_2d(
             grad_proxy,
             theta,
             theta_kappa,
-            theta_topk,
+            theta_width,
             q,
             q_kappa,
-            q_topk,
+            q_width,
             packed_scale,
             alpha,
             fmt,
             need_dq,
-            need_dkt,
-            need_dkq,
             need_dal,
         )
     flat, lead, m, nb, tpb = flatten_theta(theta)
@@ -283,15 +269,14 @@ def launch_ccdl_bwd(
     ps_flat = packed_scale.reshape(-1, nb)
 
     dtheta = theta.new_empty((m, k), dtype=theta.dtype)
-    need_scalars = need_dkt or need_dkq or need_dal
     dq = (
         torch.empty((m, nb), dtype=torch.float32, device=theta.device)
         if need_dq
         else torch.empty(0, dtype=torch.float32, device=theta.device)
     )
     partials = (
-        torch.zeros((256, 3), dtype=torch.float32, device=theta.device)
-        if need_scalars
+        torch.zeros((256,), dtype=torch.float32, device=theta.device)
+        if need_dal
         else torch.empty(1, dtype=torch.float32, device=theta.device)
     )
     if m > 0 and nb > 0:
@@ -322,18 +307,12 @@ def launch_ccdl_bwd(
             NB_BUCKET=nb_bucket,
             TPB=tpb,
             TN=fmt.tn,
-            TOPK=theta_topk,
+            TW=theta_width,
             QN=fmt.qn,
-            QT=q_topk,
+            QW=q_width,
             SCALE_BIAS=fmt.scale_bias,
             NEED_DQ=need_dq,
-            NEED_DKT=need_dkt,
-            NEED_DKQ=need_dkq,
             NEED_DAL=need_dal,
         )
-    scalars = (
-        partials.sum(0)
-        if need_scalars
-        else torch.empty(0, dtype=torch.float32, device=theta.device)
-    )
-    return dtheta, dq, scalars
+    dal = partials.sum() if need_dal else theta.new_empty((), dtype=torch.float32)
+    return dtheta, dq, dal

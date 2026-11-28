@@ -81,7 +81,6 @@ class Mxfp8ExtendedCdlQuantForActivation(ExtendedCdlQuantForActivation):
         self,
         input_shape: Sequence[int],
         block_dims: Sequence[bool],
-        theta_topk: int,
         dtype: torch.dtype,
         kappa_forward: float,
         kappa_backward: float | None = None,
@@ -91,7 +90,6 @@ class Mxfp8ExtendedCdlQuantForActivation(ExtendedCdlQuantForActivation):
             input_shape,
             block_dims,
             E4M3(dtype),
-            theta_topk,
             E8M0(dtype),
             32,
             kappa_forward,
@@ -141,10 +139,9 @@ class Mxfp8ExtendedCdlQuantForActivation(ExtendedCdlQuantForActivation):
         self.kernel_seed.add_(1)
         packed_theta, packed_scale, grad_proxy, _ = mxfp8_ecdl_quant(
             theta,
-            self.kappa,
+            self.kappa_forward,
             self.kappa_backward,
             self.kernel_seed,
-            self.theta_topk,
             self.triton_block_2d,
         )
 
@@ -223,10 +220,9 @@ class Mxfp8ExtendedCdlQuantForWeight(ExtendedCdlQuantForWeight):
         self.kernel_seed.add_(1)
         packed_theta, packed_scale, grad_proxy, _ = mxfp8_ecdl_quant(
             theta,
-            self.kappa,
+            self.kappa_forward,
             self.kappa_backward,
             self.kernel_seed,
-            self.theta_topk,
             self.triton_block_2d,
         )
 
