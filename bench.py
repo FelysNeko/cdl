@@ -179,7 +179,8 @@ def main() -> None:
     )
 
     hf_config = AutoConfig.from_pretrained(args.model)
-    model = AutoModelForCausalLM.from_config(hf_config, dtype=MODEL_DTYPE)
+    with torch.device(device):
+        model = AutoModelForCausalLM.from_config(hf_config, dtype=MODEL_DTYPE)
     vocab_size = model.config.vocab_size
     untie_and_freeze(model, freeze_all=False, train_head=True)
 

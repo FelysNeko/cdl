@@ -1162,6 +1162,7 @@ def training_pipeline() -> None:
     )
 
     controller = ModelController(model)
+    controller.to(device)
     controller.apply_quant(cfg.model)
     controller.to(device)
 
