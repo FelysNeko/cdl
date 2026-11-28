@@ -14,7 +14,7 @@ import time
 from typing import Literal
 
 import torch
-from transformers import AutoModelForCausalLM
+from transformers import AutoConfig, AutoModelForCausalLM
 
 from smollm2 import (
     MODEL_DTYPE,
@@ -181,7 +181,8 @@ def main() -> None:
         f"grad_accum={grad_accum} compile={args.compile}"
     )
 
-    model = AutoModelForCausalLM.from_pretrained(args.model, dtype=MODEL_DTYPE)
+    hf_config = AutoConfig.from_pretrained(args.model)
+    model = AutoModelForCausalLM.from_config(hf_config, dtype=MODEL_DTYPE)
     vocab_size = model.config.vocab_size
     untie_and_freeze(model, freeze_all=False, train_head=True)
 
