@@ -1,8 +1,7 @@
 """Synthetic pretraining throughput benchmark for NVFP4 and BF16 variants.
 
-Simulates the forward + backward CE pretraining loop from ``smollm2.py``
-(synthetic token batches, automatic gradient accumulation from
-``tokens_per_iter``, optional ``--compile``, plus peak CUDA memory and
+Simulates the forward + backward CE pretraining step from ``smollm2.py``
+(synthetic token batch, optional ``--compile``, plus peak CUDA memory and
 tokens/s reporting) without loading any text corpus or allocating optimizer
 state.
 """
@@ -21,7 +20,6 @@ from smollm2 import (
     MODEL_DTYPE,
     ModelConfig,
     ModelController,
-    _init_grad_buffers_if_accum,
     compile_model,
     init_activation_q,
     lm_loss,
@@ -103,21 +101,6 @@ def build_variant_configs(model_id: str) -> dict[VariantName, ModelConfig]:
     }
 
 
-def compute_grad_accum(batch_size: int, seq_length: int, tokens_per_iter: int) -> int:
-    """Infer gradient accumulation steps from batch_size, seq_length, and tokens/iter."""
-    if batch_size <= 0:
-        raise ValueError(f"batch_size must be > 0, got {batch_size}")
-    if seq_length < 2:
-        raise ValueError(f"seq_length must be >= 2, got {seq_length}")
-    tokens_per_micro = batch_size * seq_length
-    if tokens_per_iter <= 0 or tokens_per_iter % tokens_per_micro != 0:
-        raise ValueError(
-            f"tokens_per_iter ({tokens_per_iter}) must be a positive multiple of "
-            f"batch_size * seq_length ({tokens_per_micro})"
-        )
-    return tokens_per_iter // tokens_per_micro
-
-
 def _sync(device: torch.device) -> None:
     if device.type == "cuda":
         torch.cuda.synchronize(device)
@@ -131,7 +114,7 @@ def parse_args() -> argparse.Namespace:
         default="HuggingFaceTB/SmolLM2-360M",
         help="HF model id or local path",
     )
-    parser.add_argument("--batch-size", type=int, default=4, help="Micro-batch size")
+    parser.add_argument("--batch-size", type=int, default=4, help="Batch size")
     parser.add_argument(
         "--variant",
         type=str,
@@ -141,16 +124,10 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--seq-length", type=int, default=2048, help="Sequence length")
     parser.add_argument(
-        "--tokens-per-iter",
-        type=int,
-        default=16384,
-        help="Tokens per optimizer step (used to infer grad_accum)",
-    )
-    parser.add_argument(
         "--warmup-steps", type=int, default=3, help="Untimed warmup steps"
     )
     parser.add_argument(
-        "--steps", type=int, default=10, help="Measured optimizer steps"
+        "--steps", type=int, default=10, help="Measured steps"
     )
     parser.add_argument("--compile", action="store_true", help="Enable torch.compile")
     parser.add_argument(
@@ -173,14 +150,11 @@ def parse_args() -> argparse.Namespace:
 def _run_step(
     controller_model: torch.nn.Module,
     run_model: torch.nn.Module,
-    batches: list[torch.Tensor],
-    grad_accum: int,
+    batch: torch.Tensor,
 ) -> None:
-    controller_model.zero_grad(set_to_none=grad_accum == 1)
-    for micro_idx in range(grad_accum):
-        torch.compiler.cudagraph_mark_step_begin()
-        loss = lm_loss(run_model, batches[micro_idx])
-        (loss / grad_accum if grad_accum > 1 else loss).backward()
+    controller_model.zero_grad(set_to_none=True)
+    torch.compiler.cudagraph_mark_step_begin()
+    lm_loss(run_model, batch).backward()
 
 
 def main() -> None:
@@ -189,9 +163,10 @@ def main() -> None:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     args = parse_args()
-    grad_accum = compute_grad_accum(
-        args.batch_size, args.seq_length, args.tokens_per_iter
-    )
+    if args.batch_size <= 0:
+        raise ValueError(f"batch_size must be > 0, got {args.batch_size}")
+    if args.seq_length < 2:
+        raise ValueError(f"seq_length must be >= 2, got {args.seq_length}")
     seed_all(args.seed)
     device = resolve_device(args.device)
 
@@ -200,8 +175,7 @@ def main() -> None:
 
     logger.info(
         f"pretrain bench: model={args.model} variant={args.variant} "
-        f"bs={args.batch_size} seq={args.seq_length} tokens/iter={args.tokens_per_iter} "
-        f"grad_accum={grad_accum} compile={args.compile}"
+        f"bs={args.batch_size} seq={args.seq_length} compile={args.compile}"
     )
 
     hf_config = AutoConfig.from_pretrained(args.model)
@@ -236,22 +210,16 @@ def main() -> None:
     )
     run_model.train()
 
-    trainable = [p for p in controller.model.parameters() if p.requires_grad]
-    _init_grad_buffers_if_accum(trainable, grad_accum)
-
-    synthetic_batches = [
-        torch.randint(
-            0,
-            vocab_size,
-            (args.batch_size, args.seq_length),
-            device=device,
-            dtype=torch.long,
-        )
-        for _ in range(grad_accum)
-    ]
+    synthetic_batch = torch.randint(
+        0,
+        vocab_size,
+        (args.batch_size, args.seq_length),
+        device=device,
+        dtype=torch.long,
+    )
 
     for _ in range(args.warmup_steps):
-        _run_step(controller.model, run_model, synthetic_batches, grad_accum)
+        _run_step(controller.model, run_model, synthetic_batch)
         if device.type == "cuda":
             gc.collect()
             torch.cuda.empty_cache()
@@ -267,7 +235,7 @@ def main() -> None:
 
     t0 = time.perf_counter()
     for _ in range(args.steps):
-        _run_step(controller.model, run_model, synthetic_batches, grad_accum)
+        _run_step(controller.model, run_model, synthetic_batch)
     _sync(device)
     elapsed = time.perf_counter() - t0
 
@@ -281,21 +249,19 @@ def main() -> None:
         if args.compile_mode == "auto"
         else args.compile_mode
     )
+    tokens_per_step = args.batch_size * args.seq_length
     result = {
         "model": args.model,
         "variant": args.variant,
         "batch_size": args.batch_size,
         "seq_length": args.seq_length,
-        "tokens_per_iter": args.tokens_per_iter,
-        "grad_accum": grad_accum,
         "compile": args.compile,
         "compile_mode": resolved_mode if args.compile else None,
         "gradient_checkpointing": args.gradient_checkpointing,
         "steps": args.steps,
         "elapsed_s": round(elapsed, 3),
         "step_time_ms": round(1000.0 * elapsed / args.steps, 2),
-        "micro_step_ms": round(1000.0 * elapsed / (args.steps * grad_accum), 2),
-        "tokens_per_sec": round(args.tokens_per_iter * args.steps / elapsed, 1),
+        "tokens_per_sec": round(tokens_per_step * args.steps / elapsed, 1),
         "warmup_peak_mem_gb": round(warmup_peak_mem_gb, 3),
         "peak_mem_gb": round(peak_mem_gb, 3),
     }
