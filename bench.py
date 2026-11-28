@@ -1,9 +1,10 @@
 """Synthetic pretraining throughput benchmark for NVFP4 variants.
 
-Simulates the full CE pretraining loop from ``smollm2.py`` (synthetic token
-batches, automatic gradient accumulation from ``tokens_per_iter``, optional
-``--compile``, plus peak CUDA memory and tokens/s reporting) without loading any
-text corpus.
+Simulates the forward + backward CE pretraining loop from ``smollm2.py``
+(synthetic token batches, automatic gradient accumulation from
+``tokens_per_iter``, optional ``--compile``, plus peak CUDA memory and
+tokens/s reporting) without loading any text corpus or allocating optimizer
+state.
 """
 
 import argparse
@@ -17,14 +18,9 @@ from transformers import AutoModelForCausalLM
 
 from smollm2 import (
     MODEL_DTYPE,
-    Config,
     ModelConfig,
     ModelController,
-    TrainingConfig,
     _init_grad_buffers_if_accum,
-    _step_optimizer,
-    _zero_grads,
-    build_optimizer,
     compile_model,
     init_activation_q,
     lm_loss,
@@ -38,34 +34,8 @@ VariantName = Literal["ste-ste", "ccdl-ste", "ccdl-ecdl"]
 logger = logging.getLogger(__name__)
 
 
-def build_variant_configs(
-    model_id: str,
-    grad_accum: int,
-    *,
-    gradient_checkpointing: bool = False,
-) -> dict[VariantName, tuple[ModelConfig, TrainingConfig]]:
-    """Return locked NVFP4 (2D+G4) pretraining ModelConfig/TrainingConfig presets."""
-
-    def _train_cfg(quant_lr: float) -> TrainingConfig:
-        return TrainingConfig(
-            epochs=1,
-            max_steps=4000,
-            grad_accum_steps=grad_accum,
-            learning_rate=2.0e-4,
-            warmup_steps=200,
-            weight_decay=0.01,
-            betas=[0.9, 0.95],
-            grad_clip=1.0,
-            train_alpha=False,
-            quant_adamw_lr=quant_lr,
-            gradient_checkpointing=gradient_checkpointing,
-            fp32_master_weights=True,
-            lr_decay="cosine",
-            min_lr_ratio=0.1,
-            save_every_iters=0,
-            kl_distill=False,
-        )
-
+def build_variant_configs(model_id: str) -> dict[VariantName, ModelConfig]:
+    """Return locked NVFP4 (2D+G4) pretraining ModelConfig presets."""
     common_model = {
         "model_id": model_id,
         "weight_kappa": 64.0,
@@ -84,44 +54,35 @@ def build_variant_configs(
     }
 
     return {
-        "ste-ste": (
-            ModelConfig(
-                **common_model,
-                weight="ste",
-                activation="ste",
-                kv="ste",
-                weight_kappa_bwd=None,
-                weight_q_kappa_bwd=None,
-                activation_kappa_bwd=None,
-                kv_kappa_bwd=None,
-            ),
-            _train_cfg(3.0e-4),
+        "ste-ste": ModelConfig(
+            **common_model,
+            weight="ste",
+            activation="ste",
+            kv="ste",
+            weight_kappa_bwd=None,
+            weight_q_kappa_bwd=None,
+            activation_kappa_bwd=None,
+            kv_kappa_bwd=None,
         ),
-        "ccdl-ste": (
-            ModelConfig(
-                **common_model,
-                weight="nvfp4_ccdl",
-                activation="ste",
-                kv="ste",
-                weight_kappa_bwd=8.0,
-                weight_q_kappa_bwd=2.0,
-                activation_kappa_bwd=None,
-                kv_kappa_bwd=None,
-            ),
-            _train_cfg(1.0e-3),
+        "ccdl-ste": ModelConfig(
+            **common_model,
+            weight="nvfp4_ccdl",
+            activation="ste",
+            kv="ste",
+            weight_kappa_bwd=8.0,
+            weight_q_kappa_bwd=2.0,
+            activation_kappa_bwd=None,
+            kv_kappa_bwd=None,
         ),
-        "ccdl-ecdl": (
-            ModelConfig(
-                **common_model,
-                weight="nvfp4_ccdl",
-                activation="nvfp4_ecdl",
-                kv="nvfp4_ecdl",
-                weight_kappa_bwd=8.0,
-                weight_q_kappa_bwd=2.0,
-                activation_kappa_bwd=2.0,
-                kv_kappa_bwd=2.0,
-            ),
-            _train_cfg(1.0e-3),
+        "ccdl-ecdl": ModelConfig(
+            **common_model,
+            weight="nvfp4_ccdl",
+            activation="nvfp4_ecdl",
+            kv="nvfp4_ecdl",
+            weight_kappa_bwd=8.0,
+            weight_q_kappa_bwd=2.0,
+            activation_kappa_bwd=2.0,
+            kv_kappa_bwd=2.0,
         ),
     }
 
@@ -187,26 +148,16 @@ def parse_args() -> argparse.Namespace:
 
 
 def _run_step(
+    controller_model: torch.nn.Module,
     run_model: torch.nn.Module,
-    trainable: list[torch.nn.Parameter],
-    optimizer: torch.optim.Optimizer,
-    lr_scheduler: torch.optim.lr_scheduler.LambdaLR,
-    master_pairs,
     batches: list[torch.Tensor],
     grad_accum: int,
-    grad_clip: float,
 ) -> None:
-    _zero_grads(
-        trainable,
-        optimizer,
-        has_master=bool(master_pairs),
-        set_to_none=grad_accum == 1,
-    )
+    controller_model.zero_grad(set_to_none=grad_accum == 1)
     for micro_idx in range(grad_accum):
         torch.compiler.cudagraph_mark_step_begin()
         loss = lm_loss(run_model, batches[micro_idx])
         (loss / grad_accum if grad_accum > 1 else loss).backward()
-    _step_optimizer(trainable, optimizer, lr_scheduler, master_pairs, grad_clip)
 
 
 def main() -> None:
@@ -221,14 +172,8 @@ def main() -> None:
     seed_all(args.seed)
     device = resolve_device(args.device)
 
-    model_cfg, train_cfg = build_variant_configs(
-        args.model,
-        grad_accum,
-        gradient_checkpointing=args.gradient_checkpointing,
-    )[args.variant]
-    cfg = Config(model=model_cfg, train=train_cfg)
-    cfg.model.validate()
-    cfg.train.validate()
+    model_cfg = build_variant_configs(args.model)[args.variant]
+    model_cfg.validate()
 
     logger.info(
         f"pretrain bench: model={args.model} variant={args.variant} "
@@ -241,10 +186,10 @@ def main() -> None:
     untie_and_freeze(model, freeze_all=False, train_head=True)
 
     controller = ModelController(model)
-    controller.apply_quant(cfg.model)
+    controller.apply_quant(model_cfg)
     controller.to(device)
 
-    if cfg.train.gradient_checkpointing:
+    if args.gradient_checkpointing:
         model.gradient_checkpointing_enable(
             gradient_checkpointing_kwargs={"use_reentrant": False}
         )
@@ -255,11 +200,8 @@ def main() -> None:
         controller,
         calib_blocks,
         device,
-        cfg.model.backend,
-        cfg.model.low_precision_backward,
-    )
-    optimizer, lr_scheduler, master_pairs = build_optimizer(
-        controller, model, cfg.train
+        model_cfg.backend,
+        model_cfg.low_precision_backward,
     )
 
     run_model = compile_model(controller.model) if args.compile else controller.model
@@ -280,16 +222,7 @@ def main() -> None:
     ]
 
     for _ in range(args.warmup_steps):
-        _run_step(
-            run_model,
-            trainable,
-            optimizer,
-            lr_scheduler,
-            master_pairs,
-            synthetic_batches,
-            grad_accum,
-            cfg.train.grad_clip,
-        )
+        _run_step(controller.model, run_model, synthetic_batches, grad_accum)
 
     _sync(device)
     if device.type == "cuda":
@@ -297,16 +230,7 @@ def main() -> None:
 
     t0 = time.perf_counter()
     for _ in range(args.steps):
-        _run_step(
-            run_model,
-            trainable,
-            optimizer,
-            lr_scheduler,
-            master_pairs,
-            synthetic_batches,
-            grad_accum,
-            cfg.train.grad_clip,
-        )
+        _run_step(controller.model, run_model, synthetic_batches, grad_accum)
     _sync(device)
     elapsed = time.perf_counter() - t0
 
