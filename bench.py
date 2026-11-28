@@ -8,6 +8,7 @@ state.
 """
 
 import argparse
+import gc
 import json
 import logging
 import time
@@ -153,6 +154,13 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--compile", action="store_true", help="Enable torch.compile")
     parser.add_argument(
+        "--compile-mode",
+        type=str,
+        choices=["auto", "default", "reduce-overhead", "max-autotune-no-cudagraphs"],
+        default="auto",
+        help="torch.compile mode ('auto' picks default with checkpointing, else reduce-overhead)",
+    )
+    parser.add_argument(
         "--gradient-checkpointing",
         action="store_true",
         help="Enable activation checkpointing",
@@ -220,7 +228,12 @@ def main() -> None:
         model_cfg.low_precision_backward,
     )
 
-    run_model = compile_model(controller.model) if args.compile else controller.model
+    compile_mode = None if args.compile_mode == "auto" else args.compile_mode
+    run_model = (
+        compile_model(controller.model, mode=compile_mode)
+        if args.compile
+        else controller.model
+    )
     run_model.train()
 
     trainable = [p for p in controller.model.parameters() if p.requires_grad]
@@ -239,8 +252,16 @@ def main() -> None:
 
     for _ in range(args.warmup_steps):
         _run_step(controller.model, run_model, synthetic_batches, grad_accum)
+        if device.type == "cuda":
+            gc.collect()
+            torch.cuda.empty_cache()
 
     _sync(device)
+    warmup_peak_mem_gb = (
+        torch.cuda.max_memory_allocated(device) / 2**30
+        if device.type == "cuda"
+        else 0.0
+    )
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
 
@@ -255,6 +276,11 @@ def main() -> None:
         if device.type == "cuda"
         else 0.0
     )
+    resolved_mode = (
+        ("default" if args.gradient_checkpointing else "reduce-overhead")
+        if args.compile_mode == "auto"
+        else args.compile_mode
+    )
     result = {
         "model": args.model,
         "variant": args.variant,
@@ -263,12 +289,14 @@ def main() -> None:
         "tokens_per_iter": args.tokens_per_iter,
         "grad_accum": grad_accum,
         "compile": args.compile,
+        "compile_mode": resolved_mode if args.compile else None,
         "gradient_checkpointing": args.gradient_checkpointing,
         "steps": args.steps,
         "elapsed_s": round(elapsed, 3),
         "step_time_ms": round(1000.0 * elapsed / args.steps, 2),
         "micro_step_ms": round(1000.0 * elapsed / (args.steps * grad_accum), 2),
         "tokens_per_sec": round(args.tokens_per_iter * args.steps / elapsed, 1),
+        "warmup_peak_mem_gb": round(warmup_peak_mem_gb, 3),
         "peak_mem_gb": round(peak_mem_gb, 3),
     }
     print(json.dumps(result, indent=2))

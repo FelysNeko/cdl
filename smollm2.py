@@ -883,7 +883,7 @@ def run_eval(
     writer.flush()
 
 
-def compile_model(model: nn.Module) -> nn.Module:
+def compile_model(model: nn.Module, *, mode: str | None = None) -> nn.Module:
     torch._dynamo.config.cache_size_limit = 128
 
     # Small eager warmup (fwd+bwd) populates third-party workspaces and format
@@ -901,10 +901,12 @@ def compile_model(model: nn.Module) -> nn.Module:
                 buf.zero_()
         model.train(was_training)
         torch.cuda.synchronize(device)
+        torch.cuda.empty_cache()
 
     layers = model.model.layers
-    use_ckpt = getattr(model, "is_gradient_checkpointing", False)
-    mode = "default" if use_ckpt else "reduce-overhead"
+    if mode is None:
+        use_ckpt = getattr(model, "is_gradient_checkpointing", False)
+        mode = "default" if use_ckpt else "reduce-overhead"
     for layer in layers:
         layer.compile(dynamic=False, mode=mode)
     logger.info(f"torch.compile enabled on {len(layers)} decoder layers (mode={mode})")
