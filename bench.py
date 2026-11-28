@@ -127,7 +127,13 @@ def parse_args() -> argparse.Namespace:
         "--warmup-steps", type=int, default=3, help="Untimed warmup steps"
     )
     parser.add_argument(
-        "--steps", type=int, default=10, help="Measured steps"
+        "--ignore-steps",
+        type=int,
+        default=0,
+        help="Leading continuous steps to ignore before timing effective steps",
+    )
+    parser.add_argument(
+        "--steps", type=int, default=10, help="Total steps (ignore_steps + effective_steps)"
     )
     parser.add_argument("--compile", action="store_true", help="Enable torch.compile")
     parser.add_argument(
@@ -167,6 +173,12 @@ def main() -> None:
         raise ValueError(f"batch_size must be > 0, got {args.batch_size}")
     if args.seq_length < 2:
         raise ValueError(f"seq_length must be >= 2, got {args.seq_length}")
+    if args.steps <= 0:
+        raise ValueError(f"steps must be > 0, got {args.steps}")
+    if args.ignore_steps < 0 or args.ignore_steps >= args.steps:
+        raise ValueError(
+            f"ignore_steps must be in [0, steps), got ignore_steps={args.ignore_steps}, steps={args.steps}"
+        )
     seed_all(args.seed)
     device = resolve_device(args.device)
 
@@ -231,11 +243,17 @@ def main() -> None:
         if device.type == "cuda"
         else 0.0
     )
+
+    for _ in range(args.ignore_steps):
+        _run_step(controller.model, run_model, synthetic_batch)
+
+    _sync(device)
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
 
+    effective_steps = args.steps - args.ignore_steps
     t0 = time.perf_counter()
-    for _ in range(args.steps):
+    for _ in range(effective_steps):
         _run_step(controller.model, run_model, synthetic_batch)
     _sync(device)
     elapsed = time.perf_counter() - t0
@@ -260,9 +278,11 @@ def main() -> None:
         "compile_mode": resolved_mode if args.compile else None,
         "gradient_checkpointing": args.gradient_checkpointing,
         "steps": args.steps,
+        "ignore_steps": args.ignore_steps,
+        "effective_steps": effective_steps,
         "elapsed_s": round(elapsed, 3),
-        "step_time_ms": round(1000.0 * elapsed / args.steps, 2),
-        "tokens_per_sec": round(tokens_per_step * args.steps / elapsed, 1),
+        "step_time_ms": round(1000.0 * elapsed / effective_steps, 2),
+        "tokens_per_sec": round(tokens_per_step * effective_steps / elapsed, 1),
         "warmup_peak_mem_gb": round(warmup_peak_mem_gb, 3),
         "peak_mem_gb": round(peak_mem_gb, 3),
     }
