@@ -57,8 +57,8 @@ def _ecdl_scale(
         # OCP MX scales: byte = floor(log2(block_amax)) - emax + 127, single
         # pass (no global-amax reduction).  q_hat comes from the q level
         # table, not exp2: byte 0 maps to the fp32-subnormal 2**-127, which
-        # tl.exp2 flushes to zero.  The bamax/gmax/qmax/q_ordinal arguments
-        # are dead in this branch.
+        # tl.exp2 flushes to zero.  gmax_ptr, qmax and q_ordinal are unused in
+        # this branch.
         clamped = tl.maximum(block_absmax, FP32_TINY)
         bits = tl.cast(clamped, tl.uint32, bitcast=True)
         floor_log2 = (bits >> 23).to(tl.int32) - 127
@@ -137,7 +137,7 @@ def _ecdl_fwd(
     thl_ptr,
     thg_ptr,
     ql_ptr,
-    kt,
+    kappa,
     al_ptr,
     seed_ptr,
     pt_ptr,
@@ -196,7 +196,7 @@ def _ecdl_fwd(
     v = raw.to(tl.float32) / s[:, :, None]
     seed = tl.load(seed_ptr).to(tl.int32)
     u_t = tl.rand(seed, offs)
-    theta_indices = cdl_sample(v, thl_ptr, thg_ptr, kt, u_t, TN, WIDTH, t_ordinal)
+    theta_indices = cdl_sample(v, thl_ptr, thg_ptr, kappa, u_t, TN, WIDTH, t_ordinal)
     if TN == 15:
         code = tl.where(theta_indices < 7, 15 - theta_indices, theta_indices - 7)
         lo, hi = tl.split(tl.reshape(code, (BM, BB, TPB // 2, 2)))
@@ -231,7 +231,7 @@ def _ecdl_bwd(
     ql_ptr,
     thl_ptr,
     thg_ptr,
-    kt,
+    kappa,
     al_ptr,
     dth_ptr,
     ROWS,
@@ -277,7 +277,7 @@ def _ecdl_bwd(
     raw = tl.load(th_ptr + offs, mask=lmask, other=0.0)
     v = raw.to(tl.float32) / s[:, :, None]
 
-    dth_coeff, _ = cdl_proxy_coeffs(v, thl_ptr, thg_ptr, kt, TN, WIDTH, t_ordinal)
+    dth_coeff, _ = cdl_proxy_coeffs(v, thl_ptr, thg_ptr, kappa, TN, WIDTH, t_ordinal)
 
     dth = g * dth_coeff
     tl.store(dth_ptr + offs, dth.to(dth_ptr.dtype.element_ty), mask=lmask)
@@ -318,7 +318,7 @@ def _ecdl_fwd_2d(
     thl_ptr,
     thg_ptr,
     ql_ptr,
-    kt,
+    kappa,
     al_ptr,
     seed_ptr,
     pt_ptr,
@@ -376,7 +376,7 @@ def _ecdl_fwd_2d(
     v = raw.to(tl.float32) / s
     seed = tl.load(seed_ptr).to(tl.int32)
     u_t = tl.rand(seed, offs.to(tl.int32))
-    theta_indices = cdl_sample(v, thl_ptr, thg_ptr, kt, u_t, TN, WIDTH, t_ordinal)
+    theta_indices = cdl_sample(v, thl_ptr, thg_ptr, kappa, u_t, TN, WIDTH, t_ordinal)
     if TN == 15:
         code = tl.where(theta_indices < 7, 15 - theta_indices, theta_indices - 7)
         lo, hi = tl.split(tl.reshape(code, (TPB, TPB // 2, 2)))
@@ -398,7 +398,7 @@ def _ecdl_bwd_2d(
     ql_ptr,
     thl_ptr,
     thg_ptr,
-    kt,
+    kappa,
     al_ptr,
     dth_ptr,
     H,
@@ -433,7 +433,7 @@ def _ecdl_bwd_2d(
     raw = tl.load(th_ptr + offs)
     v = raw.to(tl.float32) / s
 
-    dth_coeff, _ = cdl_proxy_coeffs(v, thl_ptr, thg_ptr, kt, TN, WIDTH, t_ordinal)
+    dth_coeff, _ = cdl_proxy_coeffs(v, thl_ptr, thg_ptr, kappa, TN, WIDTH, t_ordinal)
 
     dth = g * dth_coeff
     tl.store(dth_ptr + offs, dth.to(dth_ptr.dtype.element_ty))

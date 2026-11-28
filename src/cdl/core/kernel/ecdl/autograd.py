@@ -10,32 +10,32 @@ from cdl.core.kernel.formats.spec import FormatId, format_num_levels, get_format
 @torch.library.custom_op("cdl::ecdl_quant_fwd", mutates_args=())
 def ecdl_quant_fwd(
     theta: torch.Tensor,
-    theta_kappa: float,
+    kappa: float,
+    width: int,
     seed: torch.Tensor,
     format_id: int,
-    width: int,
     scale_mode: str,
     block_2d: bool,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     fmt = get_format(format_id, theta.device)
     return launch_ecdl_fwd(
         theta,
-        theta_kappa,
+        kappa,
+        width,
         seed,
         fmt,
-        width,
-        block_2d,
         scale_mode,
+        block_2d,
     )
 
 
 @ecdl_quant_fwd.register_fake
 def _ecdl_quant_fwd_fake(
     theta,
-    theta_kappa,
+    kappa,
+    width,
     seed,
     format_id,
-    width,
     scale_mode,
     block_2d,
 ):
@@ -64,25 +64,23 @@ def _ecdl_quant_fwd_fake(
 def ecdl_quant_bwd(
     grad_proxy: torch.Tensor,
     theta: torch.Tensor,
+    kappa: float,
+    width: int,
     packed_scale: torch.Tensor,
-    kappa_backward: float,
     alpha: torch.Tensor,
     format_id: int,
-    width: int,
-    scale_mode: str,
     block_2d: bool,
 ) -> torch.Tensor:
     fmt = get_format(format_id, theta.device)
     return launch_ecdl_bwd(
         grad_proxy,
         theta,
+        kappa,
+        width,
         packed_scale,
-        kappa_backward,
         alpha,
         fmt,
-        width,
         block_2d,
-        scale_mode,
     )
 
 
@@ -90,12 +88,11 @@ def ecdl_quant_bwd(
 def _ecdl_quant_bwd_fake(
     grad_proxy,
     theta,
+    kappa,
+    width,
     packed_scale,
-    kappa_backward,
     alpha,
     format_id,
-    width,
-    scale_mode,
     block_2d,
 ):
     if block_2d:
@@ -126,17 +123,16 @@ class EcdlQuantFn(torch.autograd.Function):
         packed_theta, packed_scale, alpha_eff = ecdl_quant_fwd(
             theta,
             kappa_forward,
+            width_fwd,
             seed,
             format_id,
-            width_fwd,
             scale_mode,
             block_2d,
         )
         ctx.save_for_backward(theta, packed_scale, alpha_eff)
         ctx.kappa_bwd = kappa_bwd
-        ctx.format_id = format_id
         ctx.width_bwd = width_bwd
-        ctx.scale_mode = scale_mode
+        ctx.format_id = format_id
         ctx.block_2d = block_2d
         carrier = theta.new_zeros(()).expand(theta.shape)
         ctx.mark_non_differentiable(alpha_eff)
@@ -148,12 +144,11 @@ class EcdlQuantFn(torch.autograd.Function):
         dtheta = ecdl_quant_bwd(
             g_proxy.contiguous(),
             theta,
-            packed_scale,
             ctx.kappa_bwd,
+            ctx.width_bwd,
+            packed_scale,
             alpha_eff,
             ctx.format_id,
-            ctx.width_bwd,
-            ctx.scale_mode,
             ctx.block_2d,
         )
         return (

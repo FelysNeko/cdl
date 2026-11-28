@@ -172,8 +172,8 @@ def _launch_ccdl_bwd_2d(
     packed_scale: torch.Tensor,
     alpha: torch.Tensor,
     fmt: FormatSpec,
-    need_dq: bool = True,
-    need_dal: bool = True,
+    need_dq: bool,
+    need_dal: bool,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     flat, lead, m, nb_r, nb_c, tpb = flatten_theta_2d(theta)
     h = nb_r * tpb
@@ -243,9 +243,9 @@ def launch_ccdl_bwd(
     packed_scale: torch.Tensor,
     alpha: torch.Tensor,
     fmt: FormatSpec,
+    need_dq: bool,
+    need_dal: bool,
     block_2d: bool,
-    need_dq: bool = True,
-    need_dal: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     if block_2d:
         return _launch_ccdl_bwd_2d(

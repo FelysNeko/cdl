@@ -114,9 +114,9 @@ def _build(fmt_id: FormatId, device: torch.device) -> FormatSpec:
 
 
 _NUM_LEVELS: dict[FormatId, tuple[int, int]] = {
-    FormatId.NVFP4: (15, 127),
+    FormatId.NVFP4: (15, 126),
     FormatId.MXFP4: (15, 255),
-    FormatId.MXFP8: (241, 255),
+    FormatId.MXFP8: (254, 255),
 }
 
 

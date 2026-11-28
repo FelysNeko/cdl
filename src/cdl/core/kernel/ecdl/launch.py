@@ -29,10 +29,10 @@ def _1d_buckets(m: int, nb: int) -> tuple[int, int]:
 
 def _launch_ecdl_fwd_2d(
     theta: torch.Tensor,
-    theta_kappa: float,
+    kappa: float,
+    width: int,
     seed: torch.Tensor,
     fmt: FormatSpec,
-    width: int,
     scale_mode: str,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     flat, lead, m, nb_r, nb_c, tpb = flatten_theta_2d(theta)
@@ -80,7 +80,7 @@ def _launch_ecdl_fwd_2d(
             fmt.theta_level,
             fmt.theta_gap,
             fmt.q_level,
-            theta_kappa,
+            kappa,
             alpha_eff,
             seed,
             packed_theta,
@@ -110,15 +110,15 @@ def _launch_ecdl_fwd_2d(
 
 def launch_ecdl_fwd(
     theta: torch.Tensor,
-    theta_kappa: float,
+    kappa: float,
+    width: int,
     seed: torch.Tensor,
     fmt: FormatSpec,
-    width: int,
+    scale_mode: str,
     block_2d: bool,
-    scale_mode: str = "nvidia",
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     if block_2d:
-        return _launch_ecdl_fwd_2d(theta, theta_kappa, seed, fmt, width, scale_mode)
+        return _launch_ecdl_fwd_2d(theta, kappa, width, seed, fmt, scale_mode)
 
     flat, lead, m, nb, tpb = flatten_theta(theta)
     k = nb * tpb
@@ -170,7 +170,7 @@ def launch_ecdl_fwd(
             fmt.theta_level,
             fmt.theta_gap,
             fmt.q_level,
-            theta_kappa,
+            kappa,
             alpha_eff,
             seed,
             packed_theta,
@@ -201,11 +201,11 @@ def launch_ecdl_fwd(
 def _launch_ecdl_bwd_2d(
     grad_proxy: torch.Tensor,
     theta: torch.Tensor,
+    kappa: float,
+    width: int,
     packed_scale: torch.Tensor,
-    kappa_backward: float,
     alpha: torch.Tensor,
     fmt: FormatSpec,
-    width: int,
 ) -> torch.Tensor:
     flat, _lead, m, nb_r, nb_c, tpb = flatten_theta_2d(theta)
     h = nb_r * tpb
@@ -223,7 +223,7 @@ def _launch_ecdl_bwd_2d(
             fmt.q_level,
             fmt.theta_level,
             fmt.theta_gap,
-            kappa_backward,
+            kappa,
             alpha,
             dtheta,
             h,
@@ -243,23 +243,22 @@ def _launch_ecdl_bwd_2d(
 def launch_ecdl_bwd(
     grad_proxy: torch.Tensor,
     theta: torch.Tensor,
+    kappa: float,
+    width: int,
     packed_scale: torch.Tensor,
-    kappa_backward: float,
     alpha: torch.Tensor,
     fmt: FormatSpec,
-    width: int,
     block_2d: bool,
-    scale_mode: str = "nvidia",
 ) -> torch.Tensor:
     if block_2d:
         return _launch_ecdl_bwd_2d(
             grad_proxy,
             theta,
+            kappa,
+            width,
             packed_scale,
-            kappa_backward,
             alpha,
             fmt,
-            width,
         )
 
     flat, _lead, m, nb, tpb = flatten_theta(theta)
@@ -279,7 +278,7 @@ def launch_ecdl_bwd(
             fmt.q_level,
             fmt.theta_level,
             fmt.theta_gap,
-            kappa_backward,
+            kappa,
             alpha,
             dtheta,
             m,

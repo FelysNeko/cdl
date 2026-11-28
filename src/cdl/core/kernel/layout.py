@@ -68,13 +68,15 @@ def flatten_q_2d(
     ).contiguous(), ntiles
 
 
-def q_indices_shape(lead: tuple[int, ...], nb: int, q: torch.Tensor) -> tuple[int, ...]:
+def packed_scale_shape(
+    lead: tuple[int, ...], nb: int, q: torch.Tensor
+) -> tuple[int, ...]:
     if q.numel() == nb:
         return q.shape
     return (*lead, nb, 1)
 
 
-def q_indices_shape_2d(
+def packed_scale_shape_2d(
     lead: tuple[int, ...], nb_r: int, nb_c: int, q: torch.Tensor
 ) -> tuple[int, ...]:
     if q.numel() == nb_r * nb_c:

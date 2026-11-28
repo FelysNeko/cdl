@@ -4,7 +4,7 @@ Everything here operates on register tensors of arbitrary shape and never
 touches ``program_id``.  The kernels in ``ccdl`` / ``ecdl`` are responsible for
 memory layout, masks and program ids.
 
-Host code computes the FP32-accurate window width ``WIDTH`` from ``kappa`` and
+Host code computes the CDL window width ``WIDTH`` from ``kappa`` and
 passes it as a ``tl.constexpr``, letting Triton fully unroll the window loops
 with zero runtime ``sqrt`` or branching.
 """
@@ -20,13 +20,13 @@ def cdl_window(
     v,
     level_ptr,
     gap_ptr,
-    TN: tl.constexpr,
+    N: tl.constexpr,
     WIDTH: tl.constexpr,
     ordinal,
 ):
     """Companded continuous position ``c``, clamped window start, and gap."""
 
-    key = ordinal(v, TN)
+    key = ordinal(v, N)
     klev = tl.load(level_ptr + key)
     left = tl.maximum(key - 1, 0)
     kgap = tl.where(
@@ -37,9 +37,9 @@ def cdl_window(
     c = key.to(tl.float32) + (v - klev) / kgap
     t_near = tl.minimum(
         tl.maximum(tl.floor(c + 0.5), 0.0),
-        float(TN - 1),
+        float(N - 1),
     ).to(tl.int32)
-    start = tl.minimum(tl.maximum(t_near - WIDTH // 2, 0), TN - WIDTH)
+    start = tl.minimum(tl.maximum(t_near - WIDTH // 2, 0), N - WIDTH)
     return c, start, t_near, kgap
 
 
@@ -62,13 +62,13 @@ def cdl_sample(
     gap_ptr,
     kappa,
     u,
-    TN: tl.constexpr,
+    N: tl.constexpr,
     WIDTH: tl.constexpr,
     ordinal,
 ):
-    """Sample an index from the statically unrolled FP32-accurate window."""
+    """Sample an index from the statically unrolled CDL window."""
 
-    c, start, t_near, _ = cdl_window(v, level_ptr, gap_ptr, TN, WIDTH, ordinal)
+    c, start, t_near, _ = cdl_window(v, level_ptr, gap_ptr, N, WIDTH, ordinal)
     m = -kappa * (t_near - c) * (t_near - c)
 
     z = tl.zeros_like(c)
@@ -96,7 +96,7 @@ def cdl_proxy_coeffs(
     level_ptr,
     gap_ptr,
     kappa,
-    TN: tl.constexpr,
+    N: tl.constexpr,
     WIDTH: tl.constexpr,
     ordinal,
 ):
@@ -108,7 +108,7 @@ def cdl_proxy_coeffs(
         ds     = g * ds_coeff
     """
 
-    c, start, t_near, kgap = cdl_window(v, level_ptr, gap_ptr, TN, WIDTH, ordinal)
+    c, start, t_near, kgap = cdl_window(v, level_ptr, gap_ptr, N, WIDTH, ordinal)
     m = -kappa * (t_near - c) * (t_near - c)
 
     z = tl.zeros_like(c)
