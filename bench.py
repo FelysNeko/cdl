@@ -1,4 +1,4 @@
-"""Synthetic pretraining throughput benchmark for NVFP4 variants.
+"""Synthetic pretraining throughput benchmark for NVFP4 and BF16 variants.
 
 Simulates the forward + backward CE pretraining loop from ``smollm2.py``
 (synthetic token batches, automatic gradient accumulation from
@@ -29,13 +29,13 @@ from smollm2 import (
     untie_and_freeze,
 )
 
-VariantName = Literal["ste-ste", "ccdl-ste", "ccdl-ecdl"]
+VariantName = Literal["identity-identity", "ste-ste", "ccdl-ste", "ccdl-ecdl"]
 
 logger = logging.getLogger(__name__)
 
 
 def build_variant_configs(model_id: str) -> dict[VariantName, ModelConfig]:
-    """Return locked NVFP4 (2D+G4) pretraining ModelConfig presets."""
+    """Return locked native BF16 and NVFP4 (2D+G4) pretraining ModelConfig presets."""
     common_model = {
         "model_id": model_id,
         "weight_kappa": 64.0,
@@ -44,18 +44,33 @@ def build_variant_configs(model_id: str) -> dict[VariantName, ModelConfig]:
         "kv_kappa": 16.0,
         "block_size": 16,
         "weight_block_2d": True,
-        "low_precision_backward": True,
         "skip_last_layers": 0,
         "kernel": "triton",
-        "backend": "nvfp4",
         "use_lora": False,
         "freeze_base": False,
         "train_head": True,
     }
+    nvfp4_model = {
+        **common_model,
+        "backend": "nvfp4",
+        "low_precision_backward": True,
+    }
 
     return {
-        "ste-ste": ModelConfig(
+        "identity-identity": ModelConfig(
             **common_model,
+            backend="native",
+            low_precision_backward=False,
+            weight="none",
+            activation="none",
+            kv="none",
+            weight_kappa_bwd=None,
+            weight_q_kappa_bwd=None,
+            activation_kappa_bwd=None,
+            kv_kappa_bwd=None,
+        ),
+        "ste-ste": ModelConfig(
+            **nvfp4_model,
             weight="ste",
             activation="ste",
             kv="ste",
@@ -65,7 +80,7 @@ def build_variant_configs(model_id: str) -> dict[VariantName, ModelConfig]:
             kv_kappa_bwd=None,
         ),
         "ccdl-ste": ModelConfig(
-            **common_model,
+            **nvfp4_model,
             weight="nvfp4_ccdl",
             activation="ste",
             kv="ste",
@@ -75,7 +90,7 @@ def build_variant_configs(model_id: str) -> dict[VariantName, ModelConfig]:
             kv_kappa_bwd=None,
         ),
         "ccdl-ecdl": ModelConfig(
-            **common_model,
+            **nvfp4_model,
             weight="nvfp4_ccdl",
             activation="nvfp4_ecdl",
             kv="nvfp4_ecdl",
@@ -119,7 +134,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--variant",
         type=str,
-        choices=["ste-ste", "ccdl-ste", "ccdl-ecdl"],
+        choices=["identity-identity", "ste-ste", "ccdl-ste", "ccdl-ecdl"],
         default="ccdl-ste",
         help="Quantization variant preset",
     )
