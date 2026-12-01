@@ -36,17 +36,18 @@ model:
   lora_alpha: 32
 
 data:
-  ratios:
-    web: 0.58
-    math: 0.14
-    cosmopedia: 0.04
-  num_docs: 100000
+  sources:
+    FelysNeko/cdl-smollm2-fineweb-edu-108B: 0.54
+    FelysNeko/cdl-smollm2-dclm-72B: 0.36
+    FelysNeko/cdl-smollm2-starcoderdata-20B: 0.10
   seed: 0
   seq_len: 1024
   batch_size: 8
   num_test_blocks: 64
   num_calib_blocks: 8
   cache_dir: null
+  max_cache_size: 25GB
+  max_pre_download: 2
 
 train:
   epochs: 1

@@ -28,12 +28,7 @@ from omegaconf import OmegaConf
 from torch import nn
 from torch.utils.data import DataLoader
 from torch.utils.tensorboard import SummaryWriter
-from transformers import (
-    AutoModelForCausalLM,
-    AutoTokenizer,
-    LlamaForCausalLM,
-    PreTrainedTokenizerBase,
-)
+from transformers import AutoModelForCausalLM, LlamaForCausalLM
 from transformers.integrations.sdpa_attention import sdpa_attention_forward
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.models.llama.modeling_llama import LlamaAttention
@@ -42,7 +37,11 @@ from cdl.api.quant import Quant
 from cdl.checkpoint import load_checkpoint, save_checkpoint
 from cdl.core.format.fp4 import E2M1SingleZero
 from cdl.core.format.fp8 import E4M3, E8M0, UE4M3ExcludeZero
-from cdl.dataset.token_cache import CacheSpec, TokenCache
+from cdl.dataset.streaming import (
+    DEFAULT_SOURCES,
+    build_streaming_loaders,
+    loader_num_batches,
+)
 from cdl.model.components.linear import QLinear, QLinearMixin
 from cdl.model.components.quant.ccdl.ccdl import (
     CascadedCdlQuantForWeight,
@@ -264,16 +263,15 @@ class ModelConfig:
 
 @dataclass
 class DataConfig:
-    ratios: dict[str, float] = field(
-        default_factory=lambda: {"web": 0.58, "math": 0.14, "cosmopedia": 0.04}
-    )
-    num_docs: int = 100_000
+    sources: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_SOURCES))
     seed: int = 0
     seq_len: int = 1024
     batch_size: int = 8
     num_test_blocks: int = 64
     num_calib_blocks: int = 8
     cache_dir: str | None = None
+    max_cache_size: str | None = "25GB"
+    max_pre_download: int = 2
 
 
 @dataclass
@@ -346,7 +344,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--run-name", type=str)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--cache-dir", type=Path)
-    parser.add_argument("--rebuild-cache", action="store_true")
     return parser.parse_args()
 
 
@@ -660,47 +657,21 @@ def log_trainable_census(controller: ModelController, model: nn.Module) -> None:
 # ---------------------------------------------------------------------------
 
 
-def build_cache(
-    cfg: Config,
-    tokenizer: PreTrainedTokenizerBase,
-    cache_dir: str | Path | None,
-    rebuild: bool,
-) -> TokenCache:
-    spec = CacheSpec(
-        model_id=cfg.model.model_id,
-        tokenizer=tokenizer,
-        ratios=dict(cfg.data.ratios),
-        seed=cfg.data.seed,
-        seq_len=cfg.data.seq_len,
-        num_docs=cfg.data.num_docs,
-        num_test_blocks=cfg.data.num_test_blocks,
-        num_calib_blocks=cfg.data.num_calib_blocks,
-    )
-    target_blocks = (
-        cfg.train.max_steps * cfg.data.batch_size * cfg.train.grad_accum_steps
-        if cfg.train.max_steps > 0
-        else 0
-    )
-    return TokenCache.open(
-        spec,
-        directory=cache_dir,
-        rebuild=rebuild,
-        target_blocks=target_blocks,
-    )
-
-
 def build_loaders(
-    cache: TokenCache, cfg: DataConfig, workers: int
+    cfg: DataConfig, workers: int
 ) -> tuple[DataLoader, DataLoader, torch.Tensor]:
-    train_loader = DataLoader(
-        cache.train_dataset,
-        cfg.batch_size,
-        shuffle=True,
-        drop_last=True,
-        num_workers=workers,
+    return build_streaming_loaders(
+        cfg.sources,
+        seq_len=cfg.seq_len,
+        batch_size=cfg.batch_size,
+        seed=cfg.seed,
+        num_test_blocks=cfg.num_test_blocks,
+        num_calib_blocks=cfg.num_calib_blocks,
+        cache_dir=cfg.cache_dir,
+        max_cache_size=cfg.max_cache_size,
+        max_pre_download=cfg.max_pre_download,
+        workers=workers,
     )
-    test_loader = DataLoader(cache.test_dataset, batch_size=cfg.batch_size)
-    return train_loader, test_loader, cache.calib_blocks(cfg.num_calib_blocks)
 
 
 # ---------------------------------------------------------------------------
@@ -821,8 +792,8 @@ def _step_optimizer(
 
 def lm_loss(model: nn.Module, input_ids: torch.Tensor) -> torch.Tensor:
     """Fused lm_head + cross entropy (Liger), shifted for causal LM."""
-    hidden = model.model(input_ids=input_ids, use_cache=False).last_hidden_state[:, :-1]
-    targets = input_ids[:, 1:]
+    inputs, targets = input_ids[:, :-1], input_ids[:, 1:]
+    hidden = model.model(input_ids=inputs, use_cache=False).last_hidden_state
     return liger_fused_linear_cross_entropy(
         hidden.reshape(-1, hidden.shape[-1]),
         model.lm_head.weight,
@@ -836,13 +807,14 @@ def kl_lm_loss(
     student: nn.Module, teacher: nn.Module, input_ids: torch.Tensor
 ) -> torch.Tensor:
     """Fused lm_head forward KL(teacher || student) via Liger JSD(beta=0)."""
+    inputs = input_ids[:, :-1]
     student_hidden = student.model(
-        input_ids=input_ids, use_cache=False
-    ).last_hidden_state[:, :-1]
+        input_ids=inputs, use_cache=False
+    ).last_hidden_state
     with torch.no_grad():
         teacher_hidden = teacher.model(
-            input_ids=input_ids, use_cache=False
-        ).last_hidden_state[:, :-1]
+            input_ids=inputs, use_cache=False
+        ).last_hidden_state
     return liger_fused_linear_jsd(
         student_hidden.reshape(-1, student_hidden.shape[-1]),
         student.lm_head.weight,
@@ -892,7 +864,7 @@ def compile_model(model: nn.Module, *, mode: str | None = None) -> nn.Module:
     if device.type == "cuda":
         was_training = model.training
         model.train()
-        loss = lm_loss(model, torch.zeros((1, 128), dtype=torch.long, device=device))
+        loss = lm_loss(model, torch.zeros((1, 129), dtype=torch.long, device=device))
         if loss.requires_grad:
             loss.backward()
         model.zero_grad(set_to_none=True)
@@ -990,11 +962,24 @@ def run_training(
     grad_accum = cfg.train.grad_accum_steps
     _init_grad_buffers_if_accum(trainable, grad_accum)
 
-    batches_per_epoch = len(train_loader)
-    steps_per_epoch = math.ceil(batches_per_epoch / grad_accum)
+    batches_per_epoch = loader_num_batches(train_loader)
+    if batches_per_epoch is None and cfg.train.max_steps <= 0:
+        raise ValueError(
+            "train.max_steps must be > 0 when streaming weighted multi-source datasets"
+        )
+    steps_per_epoch = (
+        math.ceil(batches_per_epoch / grad_accum)
+        if batches_per_epoch is not None
+        else cfg.train.max_steps
+    )
     total_steps = cfg.train.max_steps or max(steps_per_epoch * cfg.train.epochs, 1)
     start_epoch = min(start_step // steps_per_epoch, cfg.train.epochs - 1)
     resume_skip = max(start_step - start_epoch * steps_per_epoch, 0) * grad_accum
+    target_batches = (
+        min(batches_per_epoch, cfg.train.max_steps * grad_accum)
+        if batches_per_epoch is not None and cfg.train.max_steps > 0
+        else (batches_per_epoch or cfg.train.max_steps * grad_accum)
+    )
     logger.info(
         f"training started from epoch {start_epoch} "
         f"(batch_size={cfg.data.batch_size}, grad_accum_steps={grad_accum})"
@@ -1020,7 +1005,7 @@ def run_training(
                 batches,
                 desc=f"epoch {epoch}",
                 initial=resume_skip,
-                total=batches_per_epoch,
+                total=target_batches,
             ),
             start=resume_skip,
         ):
@@ -1032,7 +1017,11 @@ def run_training(
                     has_master=bool(pairs),
                     set_to_none=grad_accum == 1,
                 )
-                window_steps = min(grad_accum, batches_per_epoch - batch_idx)
+                window_steps = (
+                    min(grad_accum, batches_per_epoch - batch_idx)
+                    if batches_per_epoch is not None
+                    else grad_accum
+                )
                 accum_loss = None
 
             torch.compiler.cudagraph_mark_step_begin()
@@ -1154,11 +1143,12 @@ def training_pipeline() -> None:
         freeze_all=cfg.model.use_lora or cfg.model.freeze_base,
         train_head=not cfg.model.use_lora and cfg.model.train_head,
     )
-    tokenizer = AutoTokenizer.from_pretrained(cfg.model.model_id)
-    cache = build_cache(cfg, tokenizer, cfg.data.cache_dir, args.rebuild_cache)
-    logger.info(f"token cache {cache.directory}: train {cache.n_train_blocks:,} blocks")
-    train_loader, test_loader, calib_blocks = build_loaders(
-        cache, cfg.data, args.workers
+    train_loader, test_loader, calib_blocks = build_loaders(cfg.data, args.workers)
+    n_batches = loader_num_batches(train_loader)
+    logger.info(
+        f"streaming train loader ready ({n_batches:,} batches)"
+        if n_batches is not None
+        else f"streaming train loader ready ({len(cfg.data.sources)} sources)"
     )
 
     controller = ModelController(model)
