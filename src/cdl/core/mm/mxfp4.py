@@ -3,7 +3,6 @@ import torch
 from cdl.api.quant import QTensor
 from cdl.core.kernel.dequant import mxfp4_dequant
 from cdl.core.mm.swizzle import expand_rows, pad_k, pad_n, swizzle_scale_factors
-from cdl.model.wrapper.flashinfer import mm_fp4
 
 
 def matmul(x: QTensor, w: QTensor, low_precision_backward: bool) -> torch.Tensor:
@@ -20,6 +19,8 @@ class MatMul(torch.autograd.Function):
         w: QTensor,
         w_proxy: torch.Tensor | None,
     ) -> torch.Tensor:
+        from cdl.model.wrapper.flashinfer import mm_fp4
+
         ctx.x_k = x_proxy.shape[-1] if x_proxy is not None else None
         ctx.w_k = w_proxy.shape[-1] if w_proxy is not None else None
 

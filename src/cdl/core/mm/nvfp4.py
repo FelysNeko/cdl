@@ -5,7 +5,6 @@ from cdl.core.kernel.dequant import nvfp4_dequant
 from cdl.core.kernel.quant import nvfp4_quant
 from cdl.core.kernel.transpose import fp4_repack_transpose, rht16_transpose
 from cdl.core.mm.swizzle import expand_rows, pad_k, pad_n, swizzle_scale_factors
-from cdl.model.wrapper.flashinfer import mm_fp4
 
 
 @torch.library.custom_op(
@@ -33,6 +32,8 @@ def mm_nvfp4(
     m: int,
     n: int,
 ) -> torch.Tensor:
+    from cdl.model.wrapper.flashinfer import mm_fp4
+
     a_q = expand_rows(a_q, a_theta.shape[0])
     b_q = expand_rows(b_q, b_theta.shape[0])
     b_theta, b_q = pad_n(b_theta, b_q, 8, 0)
