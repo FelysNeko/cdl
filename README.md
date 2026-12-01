@@ -7,10 +7,10 @@ This is an unofficial implementation of [Coded Deep Learning: Framework and Algo
 This repository is designed for Blackwell and future NVIDIA graphics cards. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and then run:
 
 ```bash
-uv sync --frozen --extra gpu-global
+uv sync --extra cu130-global
 ```
 
-Note: Switching to `gpu-china` will install PyTorch from the SJTU mirror, but a proxy is required to pull FlashInfer from GitHub and model weights from Hugging Face.
+Note: Switching `global` to `china` installs PyTorch from the SJTU mirror; however, a proxy is still required to fetch FlashInfer and model weights from Hugging Face. You can also switch `cu130` to `cu126` for older machines, in which case FlashInfer will not be installed.
 
 ## License
 

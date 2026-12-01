@@ -15,47 +15,62 @@ dependencies = [
 
 [project.optional-dependencies]
 flashinfer = [
-    "flashinfer-python @ https://github.com/flashinfer-ai/flashinfer/releases/download/v0.7.1/flashinfer_python-0.7.1-py3-none-any.whl",
-    "flashinfer-cubin @ https://github.com/flashinfer-ai/flashinfer/releases/download/v0.7.1/flashinfer_cubin-0.7.1-py3-none-any.whl",
-    "flashinfer-jit-cache @ https://github.com/flashinfer-ai/flashinfer/releases/download/v0.7.1/flashinfer_jit_cache-0.7.1+cu130-cp39-abi3-manylinux_2_28_x86_64.whl",
-    "flashinfer-jit-cache-sm120f @ https://github.com/flashinfer-ai/flashinfer/releases/download/v0.7.1/flashinfer_jit_cache_sm120f-0.7.1+cu130-cp39-abi3-manylinux_2_28_x86_64.whl",
+    "flashinfer-python==0.7.1",
+    "flashinfer-cubin==0.7.1",
+    "flashinfer-jit-cache==0.7.1+cu130",
+    "flashinfer-jit-cache-sm120f==0.7.1+cu130",
 ]
-cpu-global = [
-    "torch==2.12.1",
-    "torchvision==0.27.1",
-]
-cpu-china = [
-    "torch==2.12.1",
-    "torchvision==0.27.1",
-]
-gpu-global = [
+cpu-global = ["torch==2.12.1", "torchvision==0.27.1"]
+cpu-china = ["torch==2.12.1", "torchvision==0.27.1"]
+cu130-global = [
     "torch==2.12.1",
     "torchvision==0.27.1",
     "cdl[flashinfer]",
     "liger-kernel>=0.8.5",
 ]
-gpu-china = [
+cu130-china = [
     "torch==2.12.1",
     "torchvision==0.27.1",
     "cdl[flashinfer]",
     "liger-kernel>=0.8.5",
 ]
+cu126-global = ["torch==2.12.1", "torchvision==0.27.1", "liger-kernel>=0.8.5"]
+cu126-china = ["torch==2.12.1", "torchvision==0.27.1", "liger-kernel>=0.8.5"]
 
 [tool.uv]
-conflicts = [[{ extra = "cpu-global" }, { extra = "cpu-china" }, { extra = "gpu-global" }, { extra = "gpu-china" }]]
+conflicts = [
+    [
+        { extra = "cpu-global" },
+        { extra = "cpu-china" },
+        { extra = "cu130-global" },
+        { extra = "cu130-china" },
+        { extra = "cu126-global" },
+        { extra = "cu126-china" },
+    ],
+]
 
 [tool.uv.sources]
 torch = [
     { index = "pytorch-cpu-global", extra = "cpu-global" },
     { index = "pytorch-cpu-china", extra = "cpu-china" },
-    { index = "pytorch-cu130-global", extra = "gpu-global" },
-    { index = "pytorch-cu130-china", extra = "gpu-china" },
+    { index = "pytorch-cu126-global", extra = "cu126-global" },
+    { index = "pytorch-cu126-china", extra = "cu126-china" },
+    { index = "pytorch-cu130-global", extra = "cu130-global" },
+    { index = "pytorch-cu130-china", extra = "cu130-china" },
 ]
 torchvision = [
     { index = "pytorch-cpu-global", extra = "cpu-global" },
     { index = "pytorch-cpu-china", extra = "cpu-china" },
-    { index = "pytorch-cu130-global", extra = "gpu-global" },
-    { index = "pytorch-cu130-china", extra = "gpu-china" },
+    { index = "pytorch-cu126-global", extra = "cu126-global" },
+    { index = "pytorch-cu126-china", extra = "cu126-china" },
+    { index = "pytorch-cu130-global", extra = "cu130-global" },
+    { index = "pytorch-cu130-china", extra = "cu130-china" },
+]
+flashinfer-python = [{ index = "flashinfer", extra = "flashinfer" }]
+flashinfer-cubin = [{ index = "flashinfer", extra = "flashinfer" }]
+flashinfer-jit-cache = [{ index = "flashinfer-cu130", extra = "flashinfer" }]
+flashinfer-jit-cache-sm120f = [
+    { index = "flashinfer-cu130", extra = "flashinfer" },
 ]
 
 [[tool.uv.dependency-metadata]]
@@ -74,6 +89,16 @@ url = "https://mirror.sjtu.edu.cn/pytorch-wheels/cpu/"
 explicit = true
 
 [[tool.uv.index]]
+name = "pytorch-cu126-global"
+url = "https://download.pytorch.org/whl/cu126"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu126-china"
+url = "https://mirror.sjtu.edu.cn/pytorch-wheels/cu126/"
+explicit = true
+
+[[tool.uv.index]]
 name = "pytorch-cu130-global"
 url = "https://download.pytorch.org/whl/cu130"
 explicit = true
@@ -83,14 +108,19 @@ name = "pytorch-cu130-china"
 url = "https://mirror.sjtu.edu.cn/pytorch-wheels/cu130/"
 explicit = true
 
+[[tool.uv.index]]
+name = "flashinfer"
+url = "https://flashinfer.ai/whl"
+explicit = true
+
+[[tool.uv.index]]
+name = "flashinfer-cu130"
+url = "https://flashinfer.ai/whl/cu130"
+explicit = true
+
 [build-system]
 requires = ["uv_build>=0.12.5,<0.13.0"]
 build-backend = "uv_build"
 
 [dependency-groups]
-dev = [
-    "ipykernel>=7.4.0",
-    "pypdf>=6.19.0",
-    "ruff>=0.16.9",
-    "seaborn>=0.13.2",
-]
+dev = ["ipykernel>=7.4.0", "pypdf>=6.19.0", "ruff>=0.16.9", "seaborn>=0.13.2"]
