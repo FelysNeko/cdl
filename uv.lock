@@ -306,11 +306,40 @@ wheels = [
 ]
 
 [[package]]
+name = "boto3"
+version = "1.44.15"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "botocore" },
+    { name = "jmespath" },
+    { name = "s3transfer" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/80/99/3d79148462a1164fce48a1df29c524123caa9b3f54aebea08ce653094483/boto3-1.44.15.tar.gz", hash = "sha256:578f6f3c6fa240ab822978e10824643407e18f5e8cd88d7dec0872fc37e9a5d9", size = 112733, upload-time = "2026-11-30T07:28:23.145Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f1/d8/638d3cb31dc039ecc9855d849bd0808c53f7f41b8ac93d48d553d594fa9c/boto3-1.44.15-py3-none-any.whl", hash = "sha256:1d8db9d5c4cd9a5efa7cf72ebf7652413dc2a84d46164a4e1a516618ed6fab40", size = 140173, upload-time = "2026-11-30T07:28:21.948Z" },
+]
+
+[[package]]
+name = "botocore"
+version = "1.44.15"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "jmespath" },
+    { name = "python-dateutil" },
+    { name = "urllib3" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/0f/3a/bdcfa24510e0928fd9cb154aadb85a113a80e3b66d537efe134ecf1e011e/botocore-1.44.15.tar.gz", hash = "sha256:60a9b482f0a4ba662fb9f33fd5ace3e59ef3ae6046fd6020250837554e3dbafa", size = 17526483, upload-time = "2026-11-30T07:28:18.817Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/8f/bd/54a671d6220b5a1f6b90380b3a5acad88c73ec964a9def72a0f0dae16107/botocore-1.44.15-py3-none-any.whl", hash = "sha256:60fb3d91996cce855ef9c5ae9615151cd4c674f12fae33ccc7cfe72b36abcb3d", size = 17233487, upload-time = "2026-11-30T07:28:14.29Z" },
+]
+
+[[package]]
 name = "cdl"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "datasets" },
+    { name = "litdata" },
     { name = "omegaconf" },
     { name = "tensorboard" },
     { name = "tqdm" },
@@ -374,6 +403,7 @@ requires-dist = [
     { name = "flashinfer-python", marker = "extra == 'flashinfer'", url = "https://github.com/flashinfer-ai/flashinfer/releases/download/v0.7.1/flashinfer_python-0.7.1-py3-none-any.whl" },
     { name = "liger-kernel", marker = "extra == 'gpu-china'", specifier = ">=0.8.5" },
     { name = "liger-kernel", marker = "extra == 'gpu-global'", specifier = ">=0.8.5" },
+    { name = "litdata", specifier = ">=0.2.76" },
     { name = "omegaconf", specifier = ">=2.3.1" },
     { name = "tensorboard", specifier = ">=2.21.0" },
     { name = "torch", marker = "extra == 'cpu-china'", specifier = "==2.12.1", index = "https://mirror.sjtu.edu.cn/pytorch-wheels/cpu/", conflict = { package = "cdl", extra = "cpu-china" } },
@@ -1435,6 +1465,15 @@ wheels = [
 ]
 
 [[package]]
+name = "jmespath"
+version = "1.1.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/d3/59/322338183ecda247fb5d1763a6cbe46eff7222eaeebafd9fa65d4bf5cb11/jmespath-1.1.0.tar.gz", hash = "sha256:472c87d80f36026ae83c6ddd0f1d05d4e510134ed462851fd5f754c8c3cbb88d", size = 27377, upload-time = "2026-01-22T16:35:26.279Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/14/2f/967ba146e6d58cf6a652da73885f52fc68001525b4197effc174321d70b4/jmespath-1.1.0-py3-none-any.whl", hash = "sha256:a5663118de4908c91729bea0acadca56526eb2698e83de10cd116ae0f4e97c64", size = 20419, upload-time = "2026-01-22T16:35:24.919Z" },
+]
+
+[[package]]
 name = "jupyter-client"
 version = "8.10.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1586,6 +1625,52 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/3c/4e/98697a67e4e45f9faad58fe478e5f877137bf7a6ad1068179ff77e9efed6/liger_kernel-0.8.5.tar.gz", hash = "sha256:4e8f8f611a8ad735c37c989410d09820bb08881f131851a3967c34baa7889d66", size = 6832492, upload-time = "2026-10-21T00:35:33.161Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/8f/73/9667e4a05457e99ec921380df8d279fbcb8f8e8bd76b033ee0c82bb1d3a0/liger_kernel-0.8.5-py3-none-any.whl", hash = "sha256:60789cd576af073ab9b192b570d2597fd0cdad489cd62fb44fb16256d43754c9", size = 910117, upload-time = "2026-10-21T00:35:30.998Z" },
+]
+
+[[package]]
+name = "lightning-utilities"
+version = "0.15.3"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "packaging" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/f1/45/7fa8f56b17dc0f0a41ec70dd307ecd6787254483549843bef4c30ab5adce/lightning_utilities-0.15.3.tar.gz", hash = "sha256:792ae0204c79f6859721ac7f386c237a33b0ed06ba775009cb894e010a842033", size = 33553, upload-time = "2026-02-22T14:48:53.348Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/25/f4/ead6e0e37209b07c9baa3e984ccdb0348ca370b77cea3aaea8ddbb097e00/lightning_utilities-0.15.3-py3-none-any.whl", hash = "sha256:6c55f1bee70084a1cbeaa41ada96e4b3a0fea5909e844dd335bd80f5a73c5f91", size = 31906, upload-time = "2026-02-22T14:48:52.488Z" },
+]
+
+[[package]]
+name = "litdata"
+version = "0.2.76"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "boto3" },
+    { name = "filelock" },
+    { name = "lightning-utilities" },
+    { name = "numpy" },
+    { name = "obstore" },
+    { name = "requests" },
+    { name = "tifffile" },
+    { name = "torch", version = "2.12.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global')" },
+    { name = "torch", version = "2.12.1", source = { registry = "https://mirror.sjtu.edu.cn/pytorch-wheels/cpu/" }, marker = "(sys_platform == 'darwin' and extra == 'extra-3-cdl-cpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global')" },
+    { name = "torch", version = "2.12.1", source = { registry = "https://pypi.org/simple" }, marker = "(extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra != 'extra-3-cdl-cpu-china' and extra != 'extra-3-cdl-cpu-global' and extra != 'extra-3-cdl-gpu-china' and extra != 'extra-3-cdl-gpu-global')" },
+    { name = "torch", version = "2.12.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global')" },
+    { name = "torch", version = "2.12.1+cpu", source = { registry = "https://mirror.sjtu.edu.cn/pytorch-wheels/cpu/" }, marker = "(sys_platform != 'darwin' and extra == 'extra-3-cdl-cpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global')" },
+    { name = "torch", version = "2.12.1+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "(extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra != 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra != 'extra-3-cdl-cpu-china' and extra != 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global')" },
+    { name = "torch", version = "2.12.1+cu130", source = { registry = "https://mirror.sjtu.edu.cn/pytorch-wheels/cu130/" }, marker = "extra == 'extra-3-cdl-gpu-china' or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra != 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global')" },
+    { name = "torchvision", version = "0.27.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global')" },
+    { name = "torchvision", version = "0.27.1", source = { registry = "https://mirror.sjtu.edu.cn/pytorch-wheels/cpu/" }, marker = "(sys_platform == 'darwin' and extra == 'extra-3-cdl-cpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global')" },
+    { name = "torchvision", version = "0.27.1", source = { registry = "https://pypi.org/simple" }, marker = "(extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra != 'extra-3-cdl-cpu-china' and extra != 'extra-3-cdl-cpu-global' and extra != 'extra-3-cdl-gpu-china' and extra != 'extra-3-cdl-gpu-global')" },
+    { name = "torchvision", version = "0.27.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global')" },
+    { name = "torchvision", version = "0.27.1+cpu", source = { registry = "https://mirror.sjtu.edu.cn/pytorch-wheels/cpu/" }, marker = "(sys_platform != 'darwin' and extra == 'extra-3-cdl-cpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global')" },
+    { name = "torchvision", version = "0.27.1+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "(extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra != 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra != 'extra-3-cdl-cpu-china' and extra != 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global')" },
+    { name = "torchvision", version = "0.27.1+cu130", source = { registry = "https://mirror.sjtu.edu.cn/pytorch-wheels/cu130/" }, marker = "extra == 'extra-3-cdl-gpu-china' or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra != 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global')" },
+    { name = "urllib3" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/a9/11/1804808bc602244b7df78339fabb58e4be18f75bd803bb6f1732839e31e7/litdata-0.2.76.tar.gz", hash = "sha256:10b38e23421528ea69064836dacfe8e7ec93992d0aff392fdba716847e3a5012", size = 452469, upload-time = "2026-09-30T09:10:54.247Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/0f/ef/15353bad46d35d3ab93c563f597b388cf5150a088968c8bb2ffdecec3a3f/litdata-0.2.76-py3-none-any.whl", hash = "sha256:3693411b6b7f26ef0781823f048d18f56f8a3f895d063c9e8c9d29836cebaaf5", size = 402934, upload-time = "2026-09-30T09:10:52.391Z" },
 ]
 
 [[package]]
@@ -2380,6 +2465,55 @@ wheels = [
 ]
 
 [[package]]
+name = "obstore"
+version = "0.12.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "typing-extensions", marker = "python_full_version < '3.13' or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global')" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/76/c5/9fbb70a0914f4cd5ee7f0fd3e39e0812c29cdb4b4a8120ac7870f379e8a0/obstore-0.12.1.tar.gz", hash = "sha256:80549c9ea5478fd5d5bd75a3c9178841c7108a76d8139db05407a25a55a6a476", size = 138207, upload-time = "2026-10-27T22:51:02.613Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f7/ed/9667a1b1c6022b212460210929cc2b89bd72883c1182c9ea513a228158ad/obstore-0.12.1-cp311-abi3-macosx_10_12_x86_64.whl", hash = "sha256:8c97afecce59224b82fcb4588a3d6fbef479bd6cc2616b8f4d3d3ddba43fa6b7", size = 5431853, upload-time = "2026-10-27T22:49:38.938Z" },
+    { url = "https://files.pythonhosted.org/packages/c9/bf/78437ef20196862b6f77f112184ca6c14783ddb98eb601fea88ee07c7acb/obstore-0.12.1-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:60af5d92da9332014bba8d34f985b9dc692e73d1141d1775dd3a328db476f219", size = 4592428, upload-time = "2026-10-27T22:49:40.799Z" },
+    { url = "https://files.pythonhosted.org/packages/f5/30/80f63a19ace4d55ee94b7572dacf5435aeaa835e32550277c9b630fa6974/obstore-0.12.1-cp311-abi3-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:cf96279d243efd65d005c992e20476b3f343a54f71416d04af5d29d9998e739b", size = 5029909, upload-time = "2026-10-27T22:49:42.497Z" },
+    { url = "https://files.pythonhosted.org/packages/07/43/4943fd0e5f89db060511a7e96ac887502f8d682b044e70b8e96f7f5bbf41/obstore-0.12.1-cp311-abi3-manylinux_2_17_i686.manylinux2014_i686.whl", hash = "sha256:5b22ca0d66af4c3dd130ed492f966eb7d775529ea129bf379d002dd2c4093971", size = 5276990, upload-time = "2026-10-27T22:49:44.028Z" },
+    { url = "https://files.pythonhosted.org/packages/39/85/374b2f8356f052c058be845dbd4e5930d952636bb54dde67e3219ad52689/obstore-0.12.1-cp311-abi3-manylinux_2_17_ppc64le.manylinux2014_ppc64le.whl", hash = "sha256:b9ad04de828d3726da251b95ac7cf5bf4397c026243bb88b2d087e4ca1d7506c", size = 5445620, upload-time = "2026-10-27T22:49:45.634Z" },
+    { url = "https://files.pythonhosted.org/packages/df/b7/1b8c950cc7cdadb65eace8d8c7a3e53b45341b726a28a3f93d2e2db98e75/obstore-0.12.1-cp311-abi3-manylinux_2_17_s390x.manylinux2014_s390x.whl", hash = "sha256:437831889a617deb632b54be8e978b59db5c34e57f7329dd5ced1f2ee2895473", size = 5355053, upload-time = "2026-10-27T22:49:47.206Z" },
+    { url = "https://files.pythonhosted.org/packages/9f/de/dc6eb84ef8d1f96af626c83b3da436b1a4d6b89aa52b560d4451f9ca8ef8/obstore-0.12.1-cp311-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:d31b255aec88d37636d374a651f5efc684c89716ab64dea6ac89d75801933af2", size = 5591012, upload-time = "2026-10-27T22:49:48.912Z" },
+    { url = "https://files.pythonhosted.org/packages/81/b5/f327b606c3aa1c7cc78f7595da7df96d8751e69912afa6331b48234098b6/obstore-0.12.1-cp311-abi3-manylinux_2_24_aarch64.whl", hash = "sha256:d7ee9cde74dbe11a4630c90d7245543993f3cebc38a70aceaedcd3b3d6192807", size = 5376219, upload-time = "2026-10-27T22:49:50.393Z" },
+    { url = "https://files.pythonhosted.org/packages/22/f2/54890109d9c1c8ed16d3ad8b17f53953e04006d6b1bf013e13c56c7ef979/obstore-0.12.1-cp311-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:4240e5cb60d091e4a612499630eebede5164c821196322bc8a5ecb4861dc7b1f", size = 5570174, upload-time = "2026-10-27T22:49:51.889Z" },
+    { url = "https://files.pythonhosted.org/packages/1a/e4/8573194930c7a8cf4354b894dfd3a40ad94e9c33b5e6c88213da7038a630/obstore-0.12.1-cp311-abi3-musllinux_1_2_armv7l.whl", hash = "sha256:7b8e376fb425cd3963bbc2d51c0e0f19bebdaf3f824ffdac9bfc8dc13a782b5b", size = 5257775, upload-time = "2026-10-27T22:49:53.573Z" },
+    { url = "https://files.pythonhosted.org/packages/6d/0d/9b3ec1f0c054b104ebf00333dc8f69f56c023c4f466fb09c52ccd25501a7/obstore-0.12.1-cp311-abi3-musllinux_1_2_i686.whl", hash = "sha256:2fcec4ccfeac0c5ad43c184692f60d15b79e8db594b075c45a40c5f7eeab9276", size = 5403147, upload-time = "2026-10-27T22:49:55.245Z" },
+    { url = "https://files.pythonhosted.org/packages/b9/57/834fe762603c42d70957699d5fa84ccb51c812abc60f22a70cd56ac1a0fb/obstore-0.12.1-cp311-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:656547972c57aee8054fedd2585f4280d50bc8fee192269367547c4a01759d2f", size = 5821292, upload-time = "2026-10-27T22:49:56.895Z" },
+    { url = "https://files.pythonhosted.org/packages/6d/a8/1e71da6cc12d4df8da701defd2ee78edfa5298f8eddfceb6b491a9c7b4aa/obstore-0.12.1-cp311-abi3-win_amd64.whl", hash = "sha256:d84cdaeeb5f45bfa685fef3ec87265b48af13f8d006ca7c5ed1424c91e448dd5", size = 5343080, upload-time = "2026-10-27T22:49:58.631Z" },
+    { url = "https://files.pythonhosted.org/packages/3e/39/6bb0099a1002498743a9aff82b6e5abbf07d0ac8ed672080374a3528b16a/obstore-0.12.1-cp311-abi3-win_arm64.whl", hash = "sha256:6eaf07332b1121dcb3b401da9220b22f94d8e3823f2cdc69e4d8b13c4adba0a6", size = 5155426, upload-time = "2026-10-27T22:50:00.462Z" },
+    { url = "https://files.pythonhosted.org/packages/b7/cd/ca597f403114ca8cf0f46fb15db1db68b2c04bd14203a21d8eb5491688d5/obstore-0.12.1-cp314-cp314t-macosx_10_12_x86_64.whl", hash = "sha256:5a8dec8c89d710ba0debc7a9e7a3d56bb207f32d6acb0dc95f786c19aa4a811f", size = 5443755, upload-time = "2026-10-27T22:50:02.018Z" },
+    { url = "https://files.pythonhosted.org/packages/d4/36/42c26efb568b1a386f279dcb26d05df04243dacc5f4123108790390a3c00/obstore-0.12.1-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:850062a27e9162c6bb9c4e18f539a693531df741b6c5fd5d8b2a17a8c4681dda", size = 4562659, upload-time = "2026-10-27T22:50:04.262Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/29/341473d040251cd4918204315cbc00b0bdc9ed94e89eb3ceacd4b4b75ad9/obstore-0.12.1-cp314-cp314t-manylinux_2_17_ppc64le.manylinux2014_ppc64le.whl", hash = "sha256:de9eb44136babc4eccdb96e5d04f195612b976f6e708573a127b2ac46eeb0b49", size = 5423989, upload-time = "2026-10-27T22:50:05.848Z" },
+    { url = "https://files.pythonhosted.org/packages/13/5e/febe7b32fc416128d61e18c86fd5da7adf8be22b1bf0be1d94e8622a197e/obstore-0.12.1-cp314-cp314t-manylinux_2_17_s390x.manylinux2014_s390x.whl", hash = "sha256:ee8a1d6619ad9db9a84b1e7b769f639d16f7122255e48fec475d93f00d1206f3", size = 5353082, upload-time = "2026-10-27T22:50:07.416Z" },
+    { url = "https://files.pythonhosted.org/packages/47/55/926becb2372bc22af0aa0c9aad61dcdd9af29bae942a36951c622f167c63/obstore-0.12.1-cp314-cp314t-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:8806b2e4a46a8ae69b1af7187d5bb9a0f1c717583c5525e7eccdf9b7e76da475", size = 5575137, upload-time = "2026-10-27T22:50:09.169Z" },
+    { url = "https://files.pythonhosted.org/packages/f6/94/c7050bf30060fe8ea9523dc55a2d57b73dd5567abe62becaac7deba6b102/obstore-0.12.1-cp314-cp314t-manylinux_2_24_aarch64.whl", hash = "sha256:7880d391c3edf7abd6b1cb4c9071acd2c4ea108e4af83f57df4f351f4a5816bc", size = 5363584, upload-time = "2026-10-27T22:50:10.833Z" },
+    { url = "https://files.pythonhosted.org/packages/e0/85/868d3589d761d5250724566f0dd942ac4b341279821cb8bddd62fe87416f/obstore-0.12.1-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:bf0131b338f5e23224d9009dd6f67b6088aeeeac80259ae32543f5653bce9ab1", size = 5561341, upload-time = "2026-10-27T22:50:12.609Z" },
+    { url = "https://files.pythonhosted.org/packages/cb/78/ee95ddd84ecd492f132bd657f6d23761373eef496247fc1806bebfa02c3f/obstore-0.12.1-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:8378a242379dc8f3955bf17847f22987348f2d978d0e5a43c15fff97a3c60989", size = 5804292, upload-time = "2026-10-27T22:50:14.14Z" },
+    { url = "https://files.pythonhosted.org/packages/35/b1/1197446a6376c4297e162c6242dd01de7ea3419fa627cce6239cb01a8f6b/obstore-0.12.1-cp314-cp314t-win_amd64.whl", hash = "sha256:13f5a95b9722e4d489b9ac0a9d75d3e9d097ccde241cdfd6ca0150a3dd742619", size = 5320383, upload-time = "2026-10-27T22:50:16.004Z" },
+    { url = "https://files.pythonhosted.org/packages/0e/da/34f86122a19ae305e58d2913b0eee7e777cc69283d5bc068590b6a8f68c6/obstore-0.12.1-cp314-cp314t-win_arm64.whl", hash = "sha256:31b5d33132e28f0933c3d35e9a1436a3b32ed68fd8bfa6e1d1b8ad69f7aa8d82", size = 5136428, upload-time = "2026-10-27T22:50:17.72Z" },
+    { url = "https://files.pythonhosted.org/packages/00/2d/8c472ebe021c474c55ad79a8dfe3719281d1ac0592870d7fca8d92361461/obstore-0.12.1-cp315-abi3.abi3t-macosx_10_12_x86_64.whl", hash = "sha256:2da906fb0b5c28f6389a9561b96a5cc4da92f5eb9c2aeb3e2bd3768ab87e3717", size = 5491955, upload-time = "2026-10-27T22:50:19.814Z" },
+    { url = "https://files.pythonhosted.org/packages/ce/c5/7a6cce169714f2a4c4aa90831f2c4015b07727eb8e17d858820ba70e4a81/obstore-0.12.1-cp315-abi3.abi3t-macosx_11_0_arm64.whl", hash = "sha256:4095f4e70ca24e8e7b1efeb87912cfc5142e2ec82888b1a63c0caa94fe875d22", size = 4608411, upload-time = "2026-10-27T22:50:21.49Z" },
+    { url = "https://files.pythonhosted.org/packages/ab/9e/c0a2ab434103f89cfb0dcb3218e489273295936fdaa0b58fdef0d932aa77/obstore-0.12.1-cp315-abi3.abi3t-manylinux_2_17_armv7l.manylinux2014_armv7l.whl", hash = "sha256:ab20d8a422a11b4236d4041861f52fa2e7e5b53fc80f2629c21fa3dd1e7fd8a1", size = 5059569, upload-time = "2026-10-27T22:50:23.035Z" },
+    { url = "https://files.pythonhosted.org/packages/58/e9/d0c6db93119f0b18730d11f43ee46730c1c1031f35a742d99955fe8114c5/obstore-0.12.1-cp315-abi3.abi3t-manylinux_2_17_i686.manylinux2014_i686.whl", hash = "sha256:cf2c08fca6766f70a4d693e752fc279b57481e0a9fbb6d86770f3eeea67ee7e8", size = 5289087, upload-time = "2026-10-27T22:50:24.627Z" },
+    { url = "https://files.pythonhosted.org/packages/8a/13/f8ecff794eb93e13a749c4738cc39ffde2a227780676fc6b3e3e1874b953/obstore-0.12.1-cp315-abi3.abi3t-manylinux_2_17_ppc64le.manylinux2014_ppc64le.whl", hash = "sha256:8a357ef92897cec37c6c4f630c71a8b5c3b602439bfeb7201c00682527526434", size = 5469409, upload-time = "2026-10-27T22:50:26.095Z" },
+    { url = "https://files.pythonhosted.org/packages/1e/26/ad477c01bb505ba6ad648286e8ec89aab7290a089fc761d600c65609de33/obstore-0.12.1-cp315-abi3.abi3t-manylinux_2_17_s390x.manylinux2014_s390x.whl", hash = "sha256:e422bf5821e5ceb8577154b62389b5b44136718f345db663bdd592d301aab1c0", size = 5390957, upload-time = "2026-10-27T22:50:28.009Z" },
+    { url = "https://files.pythonhosted.org/packages/ab/cc/54242ed5d9f0b94631f686118292c639ba5824c7eb6fed7321fb52267523/obstore-0.12.1-cp315-abi3.abi3t-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:fd80719105c062b941b172ffe758b8cebee7ab0526562793fb2e9d57961f8072", size = 5625205, upload-time = "2026-10-27T22:50:29.604Z" },
+    { url = "https://files.pythonhosted.org/packages/a5/18/94263560896c75216c24295d1f6292180d9a006b94df9cfd45640af9fab5/obstore-0.12.1-cp315-abi3.abi3t-manylinux_2_24_aarch64.whl", hash = "sha256:fc673c165955d3b91fac276c8720daa10276f31d685f1e12fa16e4bb0144e82f", size = 5407054, upload-time = "2026-10-27T22:50:31.226Z" },
+    { url = "https://files.pythonhosted.org/packages/fc/45/497e3a6de4cf78148fcffbd3bd3bc1272d9229feeece22e46db7927debfe/obstore-0.12.1-cp315-abi3.abi3t-musllinux_1_2_aarch64.whl", hash = "sha256:6a019c276c606d930f5a7c538865186f9baa102019be0e24bfc94a8289a571eb", size = 5601269, upload-time = "2026-10-27T22:50:32.738Z" },
+    { url = "https://files.pythonhosted.org/packages/4e/4f/6c0bc2a08bf6615417ad03cc3bf6a36da2e4e456ec7a0577803a8e934189/obstore-0.12.1-cp315-abi3.abi3t-musllinux_1_2_armv7l.whl", hash = "sha256:a83b1ee193c32f4da0473606ef32b9e4de924e00754c404e0ce9ff82f3076797", size = 5285684, upload-time = "2026-10-27T22:50:34.304Z" },
+    { url = "https://files.pythonhosted.org/packages/87/1f/b21fa2caaed5050c0622dc0ae5ccf5dc907a4ea33cf03d1f921734cc5828/obstore-0.12.1-cp315-abi3.abi3t-musllinux_1_2_i686.whl", hash = "sha256:8ed7826686178130f5f131e7b2d435f24f1256bf44029d4fb29ff1fca441c008", size = 5412047, upload-time = "2026-10-27T22:50:35.768Z" },
+    { url = "https://files.pythonhosted.org/packages/ab/a0/989bb53ab9371959aa8923598520ff17f30e43b2e790d0a1e0cc5afb50f0/obstore-0.12.1-cp315-abi3.abi3t-musllinux_1_2_x86_64.whl", hash = "sha256:6e8b45d1ceed62706c0e19680a6cb705d9094d550e7f1287e230a86694a7c5c6", size = 5853753, upload-time = "2026-10-27T22:50:37.568Z" },
+    { url = "https://files.pythonhosted.org/packages/4a/95/86c53a2d63dd3521fd895bf02a312893517f1489eaee837e7c1919b92f12/obstore-0.12.1-cp315-abi3.abi3t-win_amd64.whl", hash = "sha256:1b902e538809fd01e938707cc785e2efdfedc17600223323ef7b6a3d5c0874d9", size = 5365259, upload-time = "2026-10-27T22:50:39.099Z" },
+    { url = "https://files.pythonhosted.org/packages/f1/6c/8a464c4d4a8ebce693e549777be90625cf01d0ba75daea99330d909d54a0/obstore-0.12.1-cp315-abi3.abi3t-win_arm64.whl", hash = "sha256:7c0497355e6fe55d98ef3fa94429488be9f2c4d26a786969f90a1e179efaa93a", size = 5179055, upload-time = "2026-10-27T22:50:41.339Z" },
+]
+
+[[package]]
 name = "omegaconf"
 version = "2.3.1"
 source = { registry = "https://pypi.org/simple" }
@@ -3098,6 +3232,18 @@ wheels = [
 ]
 
 [[package]]
+name = "s3transfer"
+version = "0.19.3"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "botocore" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/49/c5/0a5ce655109cb96b8dfad36908a4e108d15f5dc2eff8fbc3146c4312e704/s3transfer-0.19.3.tar.gz", hash = "sha256:8326acc3d056d7f7b8a37110c7d2aea41f67e83f6ae79cd3b5fbcca34c726406", size = 166087, upload-time = "2026-10-19T19:19:49.751Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e2/a4/88f9e10498759121060b8050a1554753dfc04df39bbbcc7aad9ecc8d9440/s3transfer-0.19.3-py3-none-any.whl", hash = "sha256:24eb7535804306355e31c952a90022bf5b2f9d760f9a11062c7493a217c08553", size = 90252, upload-time = "2026-10-19T19:19:48.309Z" },
+]
+
+[[package]]
 name = "safetensors"
 version = "0.8.0"
 source = { registry = "https://pypi.org/simple" }
@@ -3225,6 +3371,18 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/7a/13/e503968fefabd4c6b2650af21e110aa8466fe21432cd7c43a84577a89438/tensorboard_data_server-0.7.2-py3-none-any.whl", hash = "sha256:7e0610d205889588983836ec05dc098e80f97b7e7bbff7e994ebb78f578d0ddb", size = 2356, upload-time = "2023-10-23T21:23:32.16Z" },
     { url = "https://files.pythonhosted.org/packages/b7/85/dabeaf902892922777492e1d253bb7e1264cadce3cea932f7ff599e53fea/tensorboard_data_server-0.7.2-py3-none-macosx_10_9_x86_64.whl", hash = "sha256:9fe5d24221b29625dbc7328b0436ca7fc1c23de4acf4d272f1180856e32f9f60", size = 4823598, upload-time = "2023-10-23T21:23:33.714Z" },
     { url = "https://files.pythonhosted.org/packages/73/c6/825dab04195756cf8ff2e12698f22513b3db2f64925bdd41671bfb33aaa5/tensorboard_data_server-0.7.2-py3-none-manylinux_2_31_x86_64.whl", hash = "sha256:ef687163c24185ae9754ed5650eb5bc4d84ff257aabdc33f0cc6f74d8ba54530", size = 6590363, upload-time = "2023-10-23T21:23:35.583Z" },
+]
+
+[[package]]
+name = "tifffile"
+version = "2026.11.26"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/d1/d7/d1f14418e759dca772b49c3fbc9319d686cb1bdb26b2326896600ecd4a7d/tifffile-2026.11.26.tar.gz", hash = "sha256:1ae33db235b269809a1e18e123fbaf19aca8adfbc624b92ab10e83d15b0f12a0", size = 462559, upload-time = "2026-11-27T02:01:19.779Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/5a/56/f8e1db6bc942ab6457a13c7ea8975d183b683fb9939dcc5cc59e39ad2c48/tifffile-2026.11.26-py3-none-any.whl", hash = "sha256:5a8abf8e792a94f43e5c318931fbc2fd61fb9469ca095cdc94a396f45d51cca5", size = 281496, upload-time = "2026-11-27T02:01:18.427Z" },
 ]
 
 [[package]]
@@ -3534,9 +3692,9 @@ resolution-markers = [
     "python_full_version < '3.14' and sys_platform == 'darwin'",
 ]
 dependencies = [
-    { name = "numpy", marker = "sys_platform == 'darwin'" },
-    { name = "pillow", marker = "sys_platform == 'darwin'" },
-    { name = "torch", version = "2.12.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'darwin'" },
+    { name = "numpy", marker = "(sys_platform == 'darwin' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global')" },
+    { name = "pillow", marker = "(sys_platform == 'darwin' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global')" },
+    { name = "torch", version = "2.12.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global')" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/cpu/torchvision-0.27.1-cp312-cp312-macosx_14_0_arm64.whl", hash = "sha256:448abfc3baba984da4577f737209e445da6be93e3b5f4799d90162bf61e3f485", upload-time = "2026-06-17T15:44:32Z" },
@@ -3554,15 +3712,51 @@ resolution-markers = [
     "python_full_version < '3.14' and sys_platform == 'darwin'",
 ]
 dependencies = [
-    { name = "numpy", marker = "sys_platform == 'darwin'" },
-    { name = "pillow", marker = "sys_platform == 'darwin'" },
-    { name = "torch", version = "2.12.1", source = { registry = "https://mirror.sjtu.edu.cn/pytorch-wheels/cpu/" }, marker = "sys_platform == 'darwin'" },
+    { name = "numpy", marker = "(sys_platform == 'darwin' and extra == 'extra-3-cdl-cpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global')" },
+    { name = "pillow", marker = "(sys_platform == 'darwin' and extra == 'extra-3-cdl-cpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global')" },
+    { name = "torch", version = "2.12.1", source = { registry = "https://mirror.sjtu.edu.cn/pytorch-wheels/cpu/" }, marker = "(sys_platform == 'darwin' and extra == 'extra-3-cdl-cpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global')" },
 ]
 wheels = [
     { url = "https://mirror.sjtu.edu.cn/pytorch-wheels/cpu/torchvision-0.27.1-cp312-cp312-macosx_14_0_arm64.whl", hash = "sha256:448abfc3baba984da4577f737209e445da6be93e3b5f4799d90162bf61e3f485" },
     { url = "https://mirror.sjtu.edu.cn/pytorch-wheels/cpu/torchvision-0.27.1-cp313-cp313-macosx_14_0_arm64.whl", hash = "sha256:d60311a6d08df905f9656a3a312f0a8f55f0d46321bc737bad30a8dec9644309" },
     { url = "https://mirror.sjtu.edu.cn/pytorch-wheels/cpu/torchvision-0.27.1-cp314-cp314-macosx_14_0_arm64.whl", hash = "sha256:9f5ef59ad60e695796eca6b64e97cb9b21b9d5463cac5ac0ef86cfb72b6e5db9" },
     { url = "https://mirror.sjtu.edu.cn/pytorch-wheels/cpu/torchvision-0.27.1-cp314-cp314t-macosx_14_0_arm64.whl", hash = "sha256:c2fd9902f23b56b6ac667213171672fb6c89287ff011918b04af053852a2c4eb" },
+]
+
+[[package]]
+name = "torchvision"
+version = "0.27.1"
+source = { registry = "https://pypi.org/simple" }
+resolution-markers = [
+    "python_full_version >= '3.14' and sys_platform == 'win32'",
+    "python_full_version >= '3.14' and sys_platform == 'emscripten'",
+    "python_full_version >= '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version < '3.14' and sys_platform == 'win32'",
+    "python_full_version < '3.14' and sys_platform == 'emscripten'",
+    "python_full_version < '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+]
+dependencies = [
+    { name = "numpy", marker = "(extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra != 'extra-3-cdl-cpu-china' and extra != 'extra-3-cdl-cpu-global' and extra != 'extra-3-cdl-gpu-china' and extra != 'extra-3-cdl-gpu-global')" },
+    { name = "pillow", marker = "(extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra != 'extra-3-cdl-cpu-china' and extra != 'extra-3-cdl-cpu-global' and extra != 'extra-3-cdl-gpu-china' and extra != 'extra-3-cdl-gpu-global')" },
+    { name = "torch", version = "2.12.1", source = { registry = "https://pypi.org/simple" }, marker = "(extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra != 'extra-3-cdl-cpu-china' and extra != 'extra-3-cdl-cpu-global' and extra != 'extra-3-cdl-gpu-china' and extra != 'extra-3-cdl-gpu-global')" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/88/82/2e8fdc19e4f0bbe31d403a55d78318bcea4afcd3083e1e4700ef61ebb893/torchvision-0.27.1-cp312-cp312-macosx_14_0_arm64.whl", hash = "sha256:448abfc3baba984da4577f737209e445da6be93e3b5f4799d90162bf61e3f485", size = 1852105, upload-time = "2026-06-17T21:09:33.695Z" },
+    { url = "https://files.pythonhosted.org/packages/43/42/103fa8f9366cfd1329fe449d6b1a25a640c0c17862ed48f21c4af94af322/torchvision-0.27.1-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:9edfb5a549fc2f30ccadb24eca907901e92e426c91a59316be6703a9360e5098", size = 7830902, upload-time = "2026-06-17T21:09:29.739Z" },
+    { url = "https://files.pythonhosted.org/packages/97/70/fa6052a42110a3657fc94073648da6171220469f4bf9f27e6a0b9378075c/torchvision-0.27.1-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:ae3d49e57c4abc8eafc1a1971f80fc4948a6268fa69340737ca4466936def080", size = 7664211, upload-time = "2026-06-17T21:09:17.206Z" },
+    { url = "https://files.pythonhosted.org/packages/d0/95/27aca854da7e536a339f46bab1ef67823ac2ac97c59ab2b3203b373d46cf/torchvision-0.27.1-cp312-cp312-win_amd64.whl", hash = "sha256:0b6e3aa98b7433506bbce1d0d05cb13ec787fc6eb8c5fbd998b26ce05f047543", size = 4079076, upload-time = "2026-06-17T21:09:15.907Z" },
+    { url = "https://files.pythonhosted.org/packages/32/bb/b21e0f598ca191bb2a9e9fda2fee37c06ad113313b43c6769dbefa0e921d/torchvision-0.27.1-cp313-cp313-macosx_14_0_arm64.whl", hash = "sha256:d60311a6d08df905f9656a3a312f0a8f55f0d46321bc737bad30a8dec9644309", size = 1852110, upload-time = "2026-06-17T21:09:22.577Z" },
+    { url = "https://files.pythonhosted.org/packages/2f/90/d61171daa5d6cd5f9315f84f9ef947b047a9fdf283d53241327045a8dd6d/torchvision-0.27.1-cp313-cp313-manylinux_2_28_aarch64.whl", hash = "sha256:08aa33bc8e062cca32aefa90ac714916c5a855cbe1ab4c6148fc0453eb40ca5a", size = 7789476, upload-time = "2026-06-17T21:09:13.105Z" },
+    { url = "https://files.pythonhosted.org/packages/b8/dc/b21d7801562c23a770e7037989814582f22ca4db479204293561de4b62e8/torchvision-0.27.1-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:916448be4b19676677b0dbf47d08f68b7955ea0abec7fc79340c31e217a824ba", size = 7664256, upload-time = "2026-06-17T21:09:07.549Z" },
+    { url = "https://files.pythonhosted.org/packages/b9/b3/4386976ff77eda55f0aed504a288564f3ff8d170b6db49ee22e172eddfac/torchvision-0.27.1-cp313-cp313-win_amd64.whl", hash = "sha256:18bc906235bfa901c135acd239f05b8c8ab90d502830cf1ef2cba3301e1f8a23", size = 4150710, upload-time = "2026-06-17T21:09:14.457Z" },
+    { url = "https://files.pythonhosted.org/packages/ff/74/1d237c61f665bf46d02e15f67c9d40be42b1b634f87164b9cefd257450e7/torchvision-0.27.1-cp314-cp314-macosx_14_0_arm64.whl", hash = "sha256:9f5ef59ad60e695796eca6b64e97cb9b21b9d5463cac5ac0ef86cfb72b6e5db9", size = 1852112, upload-time = "2026-06-17T21:09:21.445Z" },
+    { url = "https://files.pythonhosted.org/packages/24/84/f0d772e7ed85891f084755bd5d7f6f7fd279992a02652c653c1c8429dd84/torchvision-0.27.1-cp314-cp314-manylinux_2_28_aarch64.whl", hash = "sha256:ab2f8047c2da5bf6742fec6da86840e5feaeb0cea76930d0536f3520df31e166", size = 7789751, upload-time = "2026-06-17T21:09:11.51Z" },
+    { url = "https://files.pythonhosted.org/packages/76/68/3febd41b6eef453a83fb7a0178446334fbb0405eb4b0c40b00efaf99a2dc/torchvision-0.27.1-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:b44ef28ad1963f8cba5bf82f3564c454c74be300df9f79efa43f773312d17d6c", size = 7664350, upload-time = "2026-06-17T21:09:04.486Z" },
+    { url = "https://files.pythonhosted.org/packages/52/49/a23e199faf29e42a90f7d6b76437ade5d17e3185da3c64d368973ba8243e/torchvision-0.27.1-cp314-cp314-win_amd64.whl", hash = "sha256:b3e9bc71854fddbf94ddb69ed8d88983945f3f28f78ee104214b0088669af66a", size = 4177297, upload-time = "2026-06-17T21:09:10.273Z" },
+    { url = "https://files.pythonhosted.org/packages/ba/48/b3240eaf0fe3676dcf677ce8930ef477fe77d7f69ebe58ca8d0941384952/torchvision-0.27.1-cp314-cp314t-macosx_14_0_arm64.whl", hash = "sha256:c2fd9902f23b56b6ac667213171672fb6c89287ff011918b04af053852a2c4eb", size = 1852118, upload-time = "2026-06-17T21:09:20.223Z" },
+    { url = "https://files.pythonhosted.org/packages/73/01/6c8f3158994a9e5bb0c7b1bacc361d60e015ad79487af88fa4d7ce72c2b6/torchvision-0.27.1-cp314-cp314t-manylinux_2_28_aarch64.whl", hash = "sha256:8abb6d5cacd56486ca2240e5580750e53ac559412e472ea6a3cee83231a77ca7", size = 7791242, upload-time = "2026-06-17T21:09:02.062Z" },
+    { url = "https://files.pythonhosted.org/packages/1b/e6/f66733fc411a9ce070c0d899c1ae562ff11654a0bc708511e23efe9d6872/torchvision-0.27.1-cp314-cp314t-manylinux_2_28_x86_64.whl", hash = "sha256:d11da1ce8a5cc7fc527f2d5e0fe25efba93687897fe9339382b593910b1d1c6e", size = 7664934, upload-time = "2026-06-17T21:09:06.221Z" },
+    { url = "https://files.pythonhosted.org/packages/90/aa/d6179812ec52b70a7a8f5e99fe7937895d28c535106df1ca0d03f5f51425/torchvision-0.27.1-cp314-cp314t-win_amd64.whl", hash = "sha256:12deaee20d0d9dec6302025d3f93354266befeb692f5c50bca0137b395598b9e", size = 4284412, upload-time = "2026-06-17T21:09:08.989Z" },
 ]
 
 [[package]]
@@ -3578,9 +3772,9 @@ resolution-markers = [
     "python_full_version < '3.14' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 dependencies = [
-    { name = "numpy", marker = "sys_platform != 'darwin'" },
-    { name = "pillow", marker = "sys_platform != 'darwin'" },
-    { name = "torch", version = "2.12.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform != 'darwin'" },
+    { name = "numpy", marker = "(sys_platform != 'darwin' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global')" },
+    { name = "pillow", marker = "(sys_platform != 'darwin' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global')" },
+    { name = "torch", version = "2.12.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global')" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/cpu/torchvision-0.27.1%2Bcpu-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:637838338b06082f21fd3f40d4bc70f87f8cb5c417530c74e89d823952804bc7", upload-time = "2026-06-17T15:44:31Z" },
@@ -3610,9 +3804,9 @@ resolution-markers = [
     "python_full_version < '3.14' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 dependencies = [
-    { name = "numpy", marker = "sys_platform != 'darwin'" },
-    { name = "pillow", marker = "sys_platform != 'darwin'" },
-    { name = "torch", version = "2.12.1+cpu", source = { registry = "https://mirror.sjtu.edu.cn/pytorch-wheels/cpu/" }, marker = "sys_platform != 'darwin'" },
+    { name = "numpy", marker = "(sys_platform != 'darwin' and extra == 'extra-3-cdl-cpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global')" },
+    { name = "pillow", marker = "(sys_platform != 'darwin' and extra == 'extra-3-cdl-cpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global')" },
+    { name = "torch", version = "2.12.1+cpu", source = { registry = "https://mirror.sjtu.edu.cn/pytorch-wheels/cpu/" }, marker = "(sys_platform != 'darwin' and extra == 'extra-3-cdl-cpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global')" },
 ]
 wheels = [
     { url = "https://mirror.sjtu.edu.cn/pytorch-wheels/cpu/torchvision-0.27.1%2Bcpu-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:637838338b06082f21fd3f40d4bc70f87f8cb5c417530c74e89d823952804bc7" },
@@ -3642,9 +3836,9 @@ resolution-markers = [
     "python_full_version < '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 dependencies = [
-    { name = "numpy" },
-    { name = "pillow" },
-    { name = "torch", version = "2.12.1+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" } },
+    { name = "numpy", marker = "(extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra != 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra != 'extra-3-cdl-cpu-china' and extra != 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global')" },
+    { name = "pillow", marker = "(extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra != 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra != 'extra-3-cdl-cpu-china' and extra != 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global')" },
+    { name = "torch", version = "2.12.1+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "(extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-gpu-china') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-china') or (extra != 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global') or (extra != 'extra-3-cdl-cpu-china' and extra != 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global')" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/cu130/torchvision-0.27.1%2Bcu130-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:d2b15508b03a8949d8ff1e67a61342e9191c3fde2bf750996b24b3d472bcd7cb", upload-time = "2026-06-17T15:44:44Z" },
@@ -3674,9 +3868,9 @@ resolution-markers = [
     "python_full_version < '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 dependencies = [
-    { name = "numpy" },
-    { name = "pillow" },
-    { name = "torch", version = "2.12.1+cu130", source = { registry = "https://mirror.sjtu.edu.cn/pytorch-wheels/cu130/" } },
+    { name = "numpy", marker = "extra == 'extra-3-cdl-gpu-china' or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra != 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global')" },
+    { name = "pillow", marker = "extra == 'extra-3-cdl-gpu-china' or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra != 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global')" },
+    { name = "torch", version = "2.12.1+cu130", source = { registry = "https://mirror.sjtu.edu.cn/pytorch-wheels/cu130/" }, marker = "extra == 'extra-3-cdl-gpu-china' or (extra == 'extra-3-cdl-cpu-china' and extra == 'extra-3-cdl-cpu-global') or (extra == 'extra-3-cdl-cpu-global' and extra == 'extra-3-cdl-gpu-global') or (extra == 'extra-3-cdl-cpu-china' and extra != 'extra-3-cdl-gpu-china' and extra == 'extra-3-cdl-gpu-global')" },
 ]
 wheels = [
     { url = "https://mirror.sjtu.edu.cn/pytorch-wheels/cu130/torchvision-0.27.1%2Bcu130-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:d2b15508b03a8949d8ff1e67a61342e9191c3fde2bf750996b24b3d472bcd7cb" },
