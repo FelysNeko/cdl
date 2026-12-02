@@ -1,10 +1,3 @@
-"""SmolLM2 quantized QAT/LoRA experiment runner.
-
-Supports STE, CCDL, and ECDL quantizers across NVFP4, MXFP4, and MXFP8 formats,
-LoRA or full-parameter training with optional FP32 master weights, resumable
-checkpoints, and TensorBoard logging.
-"""
-
 import argparse
 import json
 import logging
@@ -14,10 +7,10 @@ import time
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from itertools import islice
 from pathlib import Path
 from typing import Literal
 
+import lightning as L
 import torch
 import tqdm
 from liger_kernel.transformers.functional import (
@@ -34,14 +27,9 @@ from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.models.llama.modeling_llama import LlamaAttention
 
 from cdl.api.quant import Quant
-from cdl.checkpoint import load_checkpoint, save_checkpoint
 from cdl.core.format.fp4 import E2M1SingleZero
 from cdl.core.format.fp8 import E4M3, E8M0, UE4M3ExcludeZero
-from cdl.dataset.streaming import (
-    DEFAULT_SOURCES,
-    build_streaming_loaders,
-    loader_num_batches,
-)
+from cdl.corpus import build_streaming_loaders
 from cdl.model.components.linear import QLinear, QLinearMixin
 from cdl.model.components.quant.ccdl.ccdl import (
     CascadedCdlQuantForWeight,
@@ -88,7 +76,7 @@ KV_QUANT_ATTN_NAME = "cdl_kv_quant_sdpa"
 
 
 @dataclass(frozen=True)
-class _QuantVariantSpec:
+class QuantVariantSpec:
     family: Literal["ccdl", "ecdl"]
     block_size: int
     theta_format: type
@@ -97,8 +85,8 @@ class _QuantVariantSpec:
     weight_cls: type
 
 
-_QUANT_VARIANTS: dict[str, _QuantVariantSpec] = {
-    "nvfp4_ccdl": _QuantVariantSpec(
+QUANT_SPEC_MAP: dict[str, QuantVariantSpec] = {
+    "nvfp4_ccdl": QuantVariantSpec(
         "ccdl",
         16,
         E2M1SingleZero,
@@ -106,7 +94,7 @@ _QUANT_VARIANTS: dict[str, _QuantVariantSpec] = {
         Nvfp4CascadedCdlQuantForActivation,
         Nvfp4CascadedCdlQuantForWeight,
     ),
-    "mxfp4_ccdl": _QuantVariantSpec(
+    "mxfp4_ccdl": QuantVariantSpec(
         "ccdl",
         32,
         E2M1SingleZero,
@@ -114,7 +102,7 @@ _QUANT_VARIANTS: dict[str, _QuantVariantSpec] = {
         Mxfp4CascadedCdlQuantForActivation,
         Mxfp4CascadedCdlQuantForWeight,
     ),
-    "mxfp8_ccdl": _QuantVariantSpec(
+    "mxfp8_ccdl": QuantVariantSpec(
         "ccdl",
         32,
         E4M3,
@@ -122,7 +110,7 @@ _QUANT_VARIANTS: dict[str, _QuantVariantSpec] = {
         Mxfp8CascadedCdlQuantForActivation,
         Mxfp8CascadedCdlQuantForWeight,
     ),
-    "nvfp4_ecdl": _QuantVariantSpec(
+    "nvfp4_ecdl": QuantVariantSpec(
         "ecdl",
         16,
         E2M1SingleZero,
@@ -130,7 +118,7 @@ _QUANT_VARIANTS: dict[str, _QuantVariantSpec] = {
         Nvfp4ExtendedCdlQuantForActivation,
         Nvfp4ExtendedCdlQuantForWeight,
     ),
-    "mxfp4_ecdl": _QuantVariantSpec(
+    "mxfp4_ecdl": QuantVariantSpec(
         "ecdl",
         32,
         E2M1SingleZero,
@@ -138,7 +126,7 @@ _QUANT_VARIANTS: dict[str, _QuantVariantSpec] = {
         Mxfp4ExtendedCdlQuantForActivation,
         Mxfp4ExtendedCdlQuantForWeight,
     ),
-    "mxfp8_ecdl": _QuantVariantSpec(
+    "mxfp8_ecdl": QuantVariantSpec(
         "ecdl",
         32,
         E4M3,
@@ -148,17 +136,12 @@ _QUANT_VARIANTS: dict[str, _QuantVariantSpec] = {
     ),
 }
 
-QUANT_VARIANTS = ("none", "ste", *_QUANT_VARIANTS)
+QUANT_VARIANTS = ("none", "ste", *QUANT_SPEC_MAP)
 ACTIVATION_VARIANTS = QUANT_VARIANTS
 WEIGHT_VARIANTS = QUANT_VARIANTS
 KV_VARIANTS = QUANT_VARIANTS
 
 type MasterPairs = list[tuple[nn.Parameter, nn.Parameter]]
-
-
-# ---------------------------------------------------------------------------
-# configuration
-# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -175,9 +158,9 @@ class ModelConfig:
             "down_proj",
         ]
     )
-    activation: str = "nvfp4_ecdl"  # "none", "ste", "*_ccdl", or "*_ecdl"
-    weight: str = "nvfp4_ecdl"  # "none", "ste", "*_ccdl", or "*_ecdl"
-    kv: str = "nvfp4_ecdl"  # "none", "ste", "*_ccdl", or "*_ecdl"
+    activation: str = "nvfp4_ecdl"
+    weight: str = "nvfp4_ecdl"
+    kv: str = "nvfp4_ecdl"
     weight_kappa: float = 64.0
     weight_kappa_end: float | None = None
     weight_kappa_bwd: float | None = 2.0
@@ -188,15 +171,15 @@ class ModelConfig:
     kv_kappa: float = 16.0
     kv_kappa_bwd: float | None = 2.0
     kv_q_kappa_bwd: float | None = None
-    block_size: int = 16  # 16 for nvfp4, 32 for mxfp4/mxfp8
+    block_size: int = 16
     weight_block_2d: bool = True
     low_precision_backward: bool = True
     skip_last_layers: int = 0
     kernel: str = "triton"
     backend: str = "nvfp4"
     use_lora: bool = False
-    freeze_base: bool = False  # with use_lora=false, keep base weights frozen
-    train_head: bool = False  # only applies when use_lora=false
+    freeze_base: bool = False
+    train_head: bool = False
     lora_r: int = 16
     lora_alpha: int = 32
 
@@ -213,7 +196,7 @@ class ModelConfig:
             raise ValueError(f"unknown kv variant {self.kv!r}")
 
         uses_mx = self.backend.startswith("mxfp") or any(
-            v in _QUANT_VARIANTS and _QUANT_VARIANTS[v].block_size == 32
+            v in QUANT_SPEC_MAP and QUANT_SPEC_MAP[v].block_size == 32
             for v in (self.activation, self.weight, self.kv)
         )
         required_block = 32 if uses_mx else 16
@@ -263,13 +246,11 @@ class ModelConfig:
 
 @dataclass
 class DataConfig:
-    sources: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_SOURCES))
     seed: int = 0
     seq_len: int = 1024
     batch_size: int = 8
     num_test_blocks: int = 64
     num_calib_blocks: int = 8
-    cache_dir: str | None = None
     max_cache_size: str | None = "25GB"
     max_pre_download: int = 2
 
@@ -277,7 +258,7 @@ class DataConfig:
 @dataclass
 class TrainingConfig:
     epochs: int = 1
-    max_steps: int = 4000  # 0 = full epoch
+    max_steps: int = 4000
     grad_accum_steps: int = 2
     learning_rate: float = 2e-4
     warmup_steps: int = 200
@@ -321,15 +302,9 @@ class Config:
 
 
 def load_config(yaml_path: Path | str) -> Config:
-    """Load and validate a YAML experiment config against the structured schema."""
     raw = OmegaConf.load(yaml_path)
     schema = OmegaConf.structured(Config)
     return OmegaConf.to_object(OmegaConf.merge(schema, raw))
-
-
-# ---------------------------------------------------------------------------
-# cli / runtime setup
-# ---------------------------------------------------------------------------
 
 
 def parse_args() -> argparse.Namespace:
@@ -339,11 +314,11 @@ def parse_args() -> argparse.Namespace:
     group.add_argument("--resume", type=Path)
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--device", default="auto")
+    parser.add_argument("--devices", type=int, default=1)
     parser.add_argument("--compile", action="store_true")
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--run-name", type=str)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--cache-dir", type=Path)
     return parser.parse_args()
 
 
@@ -357,21 +332,31 @@ def resolve_device(name: str) -> torch.device:
     return device
 
 
-def resolve_settings(args: argparse.Namespace) -> tuple[Path, Config]:
+def build_fabric(device: str, devices: int) -> L.Fabric:
+    if device == "cpu":
+        accelerator, dev_arg = "cpu", 1
+    elif device.startswith("cuda:"):
+        accelerator, dev_arg = "cuda", [int(device.split(":", 1)[1])]
+    else:
+        accelerator = "cuda" if device == "cuda" else "auto"
+        dev_arg = devices
+    num_devs = len(dev_arg) if isinstance(dev_arg, list) else dev_arg
+    strategy = "ddp" if num_devs > 1 else "auto"
+    return L.Fabric(
+        accelerator=accelerator,
+        devices=dev_arg,
+        strategy=strategy,
+        precision="32-true",
+    )
+
+
+def resolve_settings(args: argparse.Namespace, fabric: L.Fabric) -> tuple[Path, Config]:
     if args.resume:
         resume_dir: Path = args.resume.expanduser()
         yaml_path = resume_dir / "config.yaml"
-        logger.info(f"using {yaml_path} as config file")
-        cfg = load_config(yaml_path)
-        if args.cache_dir is not None:
-            cfg.data.cache_dir = str(args.cache_dir)
-        return resume_dir, cfg
-
-    output_dir = (args.output_dir or Path("output")).expanduser()
-    run_name = (
-        args.run_name or f"{time.strftime('%Y-%m-%dT%H-%M-%S')}-{uuid.uuid4().hex[:6]}"
-    )
-    output_dir = output_dir / run_name
+        if fabric.is_global_zero:
+            logger.info(f"using {yaml_path} as config file")
+        return resume_dir, load_config(yaml_path)
 
     if args.config is not None:
         cfg = load_config(args.config)
@@ -379,13 +364,20 @@ def resolve_settings(args: argparse.Namespace) -> tuple[Path, Config]:
         cfg = load_config("config.yaml")
     else:
         cfg = Config()
-    if args.cache_dir is not None:
-        cfg.data.cache_dir = str(args.cache_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    logger.info(f"setting output directory to {output_dir}")
-    OmegaConf.save(OmegaConf.structured(cfg), output_dir / "config.yaml")
-    with open(output_dir / "args.json", "w", encoding="utf-8") as f:
-        json.dump(vars(args).copy(), f, indent=2, default=str)
+
+    output_dir = (args.output_dir or Path("output")).expanduser()
+    if fabric.is_global_zero:
+        run_name = (
+            args.run_name
+            or f"{time.strftime('%Y-%m-%dT%H-%M-%S')}-{uuid.uuid4().hex[:6]}"
+        )
+        output_dir = output_dir / run_name
+        output_dir.mkdir(parents=True, exist_ok=True)
+        logger.info(f"setting output directory to {output_dir}")
+        OmegaConf.save(OmegaConf.structured(cfg), output_dir / "config.yaml")
+        with open(output_dir / "args.json", "w", encoding="utf-8") as f:
+            json.dump(vars(args).copy(), f, indent=2, default=str)
+    output_dir = Path(fabric.broadcast(str(output_dir), src=0))
     return output_dir, cfg
 
 
@@ -396,16 +388,11 @@ def seed_all(seed: int) -> None:
         torch.cuda.manual_seed_all(seed)
 
 
-# ---------------------------------------------------------------------------
-# model / quant setup
-# ---------------------------------------------------------------------------
-
-
-def _ste_simulation(cfg: ModelConfig) -> str:
+def ste_simulation(cfg: ModelConfig) -> str:
     return cfg.backend if cfg.backend.startswith("mxfp") else "nvfp4"
 
 
-def _build_input_quant(
+def build_input_quant(
     variant: str,
     input_shape: Sequence[int],
     kappa_forward: float,
@@ -417,8 +404,8 @@ def _build_input_quant(
     if variant == "none":
         return IdentityQuant()
     if variant == "ste":
-        return SteQuant(_ste_simulation(cfg), False)
-    spec = _QUANT_VARIANTS[variant]
+        return SteQuant(ste_simulation(cfg), False)
+    spec = QUANT_SPEC_MAP[variant]
     block_dims = (False,) * (len(input_shape) - 1) + (True,)
     if spec.family == "ccdl":
         return spec.act_cls(
@@ -440,7 +427,7 @@ def _build_input_quant(
     )
 
 
-def _fake_quant(x: torch.Tensor, quant: Quant) -> torch.Tensor:
+def fake_quant(x: torch.Tensor, quant: Quant) -> torch.Tensor:
     q = quant(x.contiguous())
     fp_x = q.dequantize()
     proxy = q.proxy()
@@ -449,7 +436,7 @@ def _fake_quant(x: torch.Tensor, quant: Quant) -> torch.Tensor:
     return fp_x
 
 
-def _kv_quant_sdpa_attention_forward(
+def kv_quant_sdpa_attention_forward(
     module: nn.Module,
     query: torch.Tensor,
     key: torch.Tensor,
@@ -462,10 +449,10 @@ def _kv_quant_sdpa_attention_forward(
 ) -> tuple[torch.Tensor, None]:
     k_quant = getattr(module, "k_quant", None)
     if k_quant is not None:
-        key = _fake_quant(key, k_quant)
+        key = fake_quant(key, k_quant)
     v_quant = getattr(module, "v_quant", None)
     if v_quant is not None:
-        value = _fake_quant(value, v_quant)
+        value = fake_quant(value, v_quant)
     return sdpa_attention_forward(
         module,
         query,
@@ -479,12 +466,12 @@ def _kv_quant_sdpa_attention_forward(
     )
 
 
-def _build_weight_quant(cfg: ModelConfig, weight: torch.Tensor, dtype: torch.dtype):
+def build_weight_quant(cfg: ModelConfig, weight: torch.Tensor, dtype: torch.dtype):
     if cfg.weight == "none":
         return IdentityQuant()
     if cfg.weight == "ste":
-        return SteQuant(_ste_simulation(cfg), cfg.weight_block_2d)
-    spec = _QUANT_VARIANTS[cfg.weight]
+        return SteQuant(ste_simulation(cfg), cfg.weight_block_2d)
+    spec = QUANT_SPEC_MAP[cfg.weight]
     block_dims = (
         (True, True) if cfg.weight_block_2d else (False,) * (weight.ndim - 1) + (True,)
     )
@@ -509,13 +496,24 @@ def _build_weight_quant(cfg: ModelConfig, weight: torch.Tensor, dtype: torch.dty
 
 
 class ModelController(QLinearMixin, CascadedCdlQuantMixin, ExtendedCdlQuantMixin):
-    """Wraps a causal LM so QLinear/CCDL/ECDL mixins can traverse it."""
-
     def __init__(self, model: nn.Module):
         super().__init__()
         self.model = model
 
-    def forward(self, *args, **kwargs):
+    def forward(
+        self,
+        *args,
+        compute_loss: bool = False,
+        teacher: nn.Module | None = None,
+        **kwargs,
+    ):
+        if compute_loss:
+            input_ids = args[0]
+            return (
+                kl_lm_loss(self.model, teacher, input_ids)
+                if teacher is not None
+                else lm_loss(self.model, input_ids)
+            )
         return self.model(*args, **kwargs)
 
     @torch.no_grad()
@@ -538,7 +536,7 @@ class ModelController(QLinearMixin, CascadedCdlQuantMixin, ExtendedCdlQuantMixin
             if cfg.use_lora:
                 qlinear.set_lora(cfg.lora_r, cfg.lora_alpha)
             qlinear.set_activation_quant(
-                _build_input_quant(
+                build_input_quant(
                     cfg.activation,
                     (1, qlinear.in_features),
                     cfg.activation_kappa,
@@ -548,20 +546,20 @@ class ModelController(QLinearMixin, CascadedCdlQuantMixin, ExtendedCdlQuantMixin
                     dtype,
                 )
             )
-            qlinear.set_weight_quant(_build_weight_quant(cfg, qlinear.weight, dtype))
+            qlinear.set_weight_quant(build_weight_quant(cfg, qlinear.weight, dtype))
             qlinear.set_backend("native", False)
             setattr(parent, leaf, qlinear)
 
         if cfg.kv != "none":
             ALL_ATTENTION_FUNCTIONS.register(
-                KV_QUANT_ATTN_NAME, _kv_quant_sdpa_attention_forward
+                KV_QUANT_ATTN_NAME, kv_quant_sdpa_attention_forward
             )
             self.model.config._attn_implementation = KV_QUANT_ATTN_NAME
             for module in self.modules():
                 if id(module) in skip_modules or not isinstance(module, LlamaAttention):
                     continue
                 kv_shape = (1, module.config.num_key_value_heads, 1, module.head_dim)
-                module.k_quant = _build_input_quant(
+                module.k_quant = build_input_quant(
                     cfg.kv,
                     kv_shape,
                     cfg.kv_kappa,
@@ -570,7 +568,7 @@ class ModelController(QLinearMixin, CascadedCdlQuantMixin, ExtendedCdlQuantMixin
                     cfg,
                     dtype,
                 )
-                module.v_quant = _build_input_quant(
+                module.v_quant = build_input_quant(
                     cfg.kv,
                     kv_shape,
                     cfg.kv_kappa,
@@ -604,24 +602,26 @@ class ModelController(QLinearMixin, CascadedCdlQuantMixin, ExtendedCdlQuantMixin
         return cascaded_groups, param_ids
 
 
+def unwrap_controller(module: nn.Module) -> ModelController:
+    while hasattr(module, "module"):
+        module = module.module
+    return module  # type: ignore[return-value]
+
+
 def untie_and_freeze(
     model: LlamaForCausalLM, *, freeze_all: bool = True, train_head: bool = True
 ) -> None:
-    """Untie the LM head, then apply the requested freeze policy."""
     embed = model.get_input_embeddings()
     head = model.lm_head
     if head.weight is embed.weight:
         head.weight = nn.Parameter(embed.weight.detach().clone())
-        model.config.tie_word_embeddings = False
 
-    if not freeze_all:
-        embed.weight.requires_grad_(False)
-        if not train_head:
-            head.weight.requires_grad_(False)
-        return
-
-    for p in model.parameters():
-        p.requires_grad_(False)
+    model.requires_grad_(not freeze_all)
+    if freeze_all:
+        embed.requires_grad_(False)
+        for name, param in model.named_parameters():
+            if name.endswith(".weight") and "norm" in name:
+                param.requires_grad_(False)
     if train_head:
         head.weight.requires_grad_(True)
 
@@ -633,7 +633,6 @@ def init_activation_q(
     backend: str = "nvfp4",
     low_precision_backward: bool = False,
 ) -> None:
-    """Initialize CCDL activation scales from calibration blocks, then set backend."""
     controller.q_linear_switch_backend("native", False)
     samples = [block.unsqueeze(0).to(device) for block in calib_blocks]
     controller.cascaded_cdl_init_act_q_pass(iter(samples))
@@ -652,31 +651,26 @@ def log_trainable_census(controller: ModelController, model: nn.Module) -> None:
     )
 
 
-# ---------------------------------------------------------------------------
-# data
-# ---------------------------------------------------------------------------
-
-
 def build_loaders(
     cfg: DataConfig, workers: int
 ) -> tuple[DataLoader, DataLoader, torch.Tensor]:
     return build_streaming_loaders(
-        cfg.sources,
         seq_len=cfg.seq_len,
         batch_size=cfg.batch_size,
         seed=cfg.seed,
         num_test_blocks=cfg.num_test_blocks,
         num_calib_blocks=cfg.num_calib_blocks,
-        cache_dir=cfg.cache_dir,
         max_cache_size=cfg.max_cache_size,
         max_pre_download=cfg.max_pre_download,
         workers=workers,
     )
 
 
-# ---------------------------------------------------------------------------
-# optimizer / master weights
-# ---------------------------------------------------------------------------
+def loader_num_batches(loader: DataLoader) -> int | None:
+    try:
+        return len(loader)
+    except TypeError:
+        return None
 
 
 def build_optimizer(
@@ -686,14 +680,12 @@ def build_optimizer(
     torch.optim.lr_scheduler.LambdaLR,
     MasterPairs,
 ]:
-    """Single AdamW optimizer across base/LoRA and quantizer parameters, paired
-    with one warmup + constant/cosine LambdaLR scheduler."""
     quant_groups, quant_param_ids = controller.quant_param_groups(cfg)
     quant_params = [p for group in quant_groups for p in group["params"]]
 
     master_pairs: MasterPairs = []
 
-    def _opt_param(p: nn.Parameter) -> nn.Parameter:
+    def opt_param(p: nn.Parameter) -> nn.Parameter:
         if cfg.fp32_master_weights and p.dtype != torch.float32:
             master = nn.Parameter(p.detach().float().clone())
             master_pairs.append((p, master))
@@ -705,13 +697,13 @@ def build_optimizer(
         if not p.requires_grad or id(p) in quant_param_ids:
             continue
         target = no_decay if p.ndim <= 1 else decay
-        target.append(_opt_param(p))
+        target.append(opt_param(p))
 
     param_groups = [
         {"params": decay, "lr": cfg.learning_rate, "weight_decay": cfg.weight_decay},
         {"params": no_decay, "lr": cfg.learning_rate, "weight_decay": 0.0},
         {
-            "params": [_opt_param(p) for p in quant_params],
+            "params": [opt_param(p) for p in quant_params],
             "lr": cfg.quant_adamw_lr,
             "weight_decay": 0.0,
         },
@@ -722,7 +714,7 @@ def build_optimizer(
 
     optimizer = torch.optim.AdamW(param_groups, betas=tuple(cfg.betas))
 
-    def _lr_lambda(step: int) -> float:
+    def lr_lambda(step: int) -> float:
         if step < cfg.warmup_steps:
             return (step + 1) / cfg.warmup_steps
         if cfg.lr_decay == "cosine" and cfg.max_steps > cfg.warmup_steps:
@@ -734,17 +726,17 @@ def build_optimizer(
             )
         return 1.0
 
-    lr_scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, _lr_lambda)
+    lr_scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
     return optimizer, lr_scheduler, master_pairs
 
 
 @torch.no_grad()
-def _sync_master_from_model(master_pairs: MasterPairs) -> None:
+def sync_master_from_model(master_pairs: MasterPairs) -> None:
     for model_p, master_p in master_pairs:
         master_p.data.copy_(model_p.data)
 
 
-def _zero_grads(
+def zero_grads(
     trainable: list[nn.Parameter],
     optimizer: torch.optim.Optimizer,
     *,
@@ -761,7 +753,7 @@ def _zero_grads(
             p.grad.zero_()
 
 
-def _step_optimizer(
+def step_optimizer(
     trainable: list[nn.Parameter],
     optimizer: torch.optim.Optimizer,
     lr_scheduler: torch.optim.lr_scheduler.LambdaLR,
@@ -785,13 +777,7 @@ def _step_optimizer(
     return grad_norm
 
 
-# ---------------------------------------------------------------------------
-# loss / evaluation / compile
-# ---------------------------------------------------------------------------
-
-
 def lm_loss(model: nn.Module, input_ids: torch.Tensor) -> torch.Tensor:
-    """Fused lm_head + cross entropy (Liger), shifted for causal LM."""
     inputs, targets = input_ids[:, :-1], input_ids[:, 1:]
     hidden = model.model(input_ids=inputs, use_cache=False).last_hidden_state
     return liger_fused_linear_cross_entropy(
@@ -806,11 +792,8 @@ def lm_loss(model: nn.Module, input_ids: torch.Tensor) -> torch.Tensor:
 def kl_lm_loss(
     student: nn.Module, teacher: nn.Module, input_ids: torch.Tensor
 ) -> torch.Tensor:
-    """Fused lm_head forward KL(teacher || student) via Liger JSD(beta=0)."""
     inputs = input_ids[:, :-1]
-    student_hidden = student.model(
-        input_ids=inputs, use_cache=False
-    ).last_hidden_state
+    student_hidden = student.model(input_ids=inputs, use_cache=False).last_hidden_state
     with torch.no_grad():
         teacher_hidden = teacher.model(
             input_ids=inputs, use_cache=False
@@ -842,24 +825,25 @@ def evaluate(model: nn.Module, loader: DataLoader, device: torch.device) -> floa
 
 
 def run_eval(
-    model: nn.Module,
+    fabric: L.Fabric,
+    controller: ModelController,
     loader: DataLoader,
-    device: torch.device,
-    writer: SummaryWriter,
+    writer: SummaryWriter | None,
     step: int,
     tag: str,
 ) -> None:
-    ppl = evaluate(model, loader, device)
-    logger.info(f"{tag}: test ppl {ppl:.2f}")
-    writer.add_scalar("eval/ppl", ppl, step)
-    writer.flush()
+    if fabric.is_global_zero:
+        ppl = evaluate(controller.model, loader, fabric.device)
+        logger.info(f"{tag}: test ppl {ppl:.2f}")
+        if writer is not None:
+            writer.add_scalar("eval/ppl", ppl, step)
+            writer.flush()
+    fabric.barrier()
 
 
 def compile_model(model: nn.Module, *, mode: str | None = None) -> nn.Module:
     torch._dynamo.config.cache_size_limit = 128
 
-    # Small eager warmup (fwd+bwd) populates third-party workspaces and format
-    # caches before cudagraph capture, without matching training batch/seqlen.
     device = next(model.parameters()).device
     if device.type == "cuda":
         was_training = model.training
@@ -885,12 +869,7 @@ def compile_model(model: nn.Module, *, mode: str | None = None) -> nn.Module:
     return model
 
 
-# ---------------------------------------------------------------------------
-# training loop
-# ---------------------------------------------------------------------------
-
-
-def _log_train_step(
+def log_train_step(
     writer: SummaryWriter,
     controller: ModelController,
     optimizer: torch.optim.Optimizer,
@@ -914,17 +893,15 @@ def _log_train_step(
         torch.cuda.reset_peak_memory_stats()
 
 
-def _init_grad_buffers_if_accum(trainable: list[nn.Parameter], grad_accum: int) -> None:
+def init_grad_buffers_if_accum(trainable: list[nn.Parameter], grad_accum: int) -> None:
     if grad_accum <= 1:
         return
-    # Keep persistent .grad buffers so AccumulateGrad never aliases a
-    # cudagraph_trees pool tensor across micro-batches.
     for p in trainable:
         if p.grad is None:
             p.grad = torch.zeros_like(p)
 
 
-def _anneal_weight_kappa(
+def anneal_weight_kappa(
     controller: ModelController, cfg: Config, step: int, total_steps: int
 ) -> None:
     if cfg.model.weight_kappa_end is None:
@@ -942,25 +919,57 @@ def _anneal_weight_kappa(
             m.q_kappa = k
 
 
-def run_training(
+def save_ckpt(
+    fabric: L.Fabric,
+    path: Path,
     controller: ModelController,
+    optimizer: torch.optim.Optimizer,
+    lr_scheduler: torch.optim.lr_scheduler.LambdaLR,
+    train_loader: DataLoader,
+    epoch: int,
+    global_step: int,
+) -> None:
+    model_state = {
+        k.replace("._orig_mod.", "."): v for k, v in controller.state_dict().items()
+    }
+    fabric.save(
+        path,
+        {
+            "model": model_state,
+            "optimizer": optimizer,
+            "lr_scheduler": lr_scheduler,
+            "train_loader": train_loader,
+            "epoch": epoch,
+            "global_step": global_step,
+        },
+    )
+    if fabric.is_global_zero:
+        logger.info(f"checkpoint saved to {path}")
+
+
+def run_training(
+    fabric: L.Fabric,
     run_model: nn.Module,
+    controller: ModelController,
     train_loader: DataLoader,
     test_loader: DataLoader,
     optimizer: torch.optim.Optimizer,
     lr_scheduler: torch.optim.lr_scheduler.LambdaLR,
-    writer: SummaryWriter,
-    device: torch.device,
+    writer: SummaryWriter | None,
     cfg: Config,
     output_dir: Path,
+    start_epoch: int,
     start_step: int,
     master_pairs: MasterPairs | None = None,
     teacher_model: nn.Module | None = None,
 ) -> int:
+    if cfg.train.max_steps and start_step >= cfg.train.max_steps:
+        return start_step
+
     trainable = [p for p in controller.model.parameters() if p.requires_grad]
     pairs = master_pairs or []
     grad_accum = cfg.train.grad_accum_steps
-    _init_grad_buffers_if_accum(trainable, grad_accum)
+    init_grad_buffers_if_accum(trainable, grad_accum)
 
     batches_per_epoch = loader_num_batches(train_loader)
     if batches_per_epoch is None and cfg.train.max_steps <= 0:
@@ -973,17 +982,21 @@ def run_training(
         else cfg.train.max_steps
     )
     total_steps = cfg.train.max_steps or max(steps_per_epoch * cfg.train.epochs, 1)
-    start_epoch = min(start_step // steps_per_epoch, cfg.train.epochs - 1)
-    resume_skip = max(start_step - start_epoch * steps_per_epoch, 0) * grad_accum
+    remaining_batches = (
+        (cfg.train.max_steps - start_step) * grad_accum
+        if cfg.train.max_steps > 0
+        else None
+    )
     target_batches = (
-        min(batches_per_epoch, cfg.train.max_steps * grad_accum)
-        if batches_per_epoch is not None and cfg.train.max_steps > 0
-        else (batches_per_epoch or cfg.train.max_steps * grad_accum)
+        min(batches_per_epoch, remaining_batches)
+        if batches_per_epoch is not None and remaining_batches is not None
+        else (batches_per_epoch or remaining_batches)
     )
-    logger.info(
-        f"training started from epoch {start_epoch} "
-        f"(batch_size={cfg.data.batch_size}, grad_accum_steps={grad_accum})"
-    )
+    if fabric.is_global_zero:
+        logger.info(
+            f"training started from epoch {start_epoch} step {start_step} "
+            f"(batch_size={cfg.data.batch_size}, grad_accum_steps={grad_accum}, world_size={fabric.world_size})"
+        )
 
     global_step = start_step
     last_saved = -1
@@ -991,27 +1004,22 @@ def run_training(
     stopped_early = False
 
     for epoch in range(start_epoch, cfg.train.epochs):
-        controller.model.train()
+        run_model.train()
         start = time.perf_counter()
-        batches = (
-            islice(train_loader, resume_skip, None) if resume_skip else train_loader
-        )
         accum_count = 0
         window_steps = grad_accum
         accum_loss: torch.Tensor | None = None
 
-        for batch_idx, input_ids in enumerate(
-            tqdm.tqdm(
-                batches,
-                desc=f"epoch {epoch}",
-                initial=resume_skip,
-                total=target_batches,
-            ),
-            start=resume_skip,
-        ):
+        progress = tqdm.tqdm(
+            train_loader,
+            desc=f"epoch {epoch}",
+            total=target_batches,
+            disable=not fabric.is_global_zero,
+        )
+        for batch_idx, input_ids in enumerate(progress):
             if accum_count == 0:
-                _anneal_weight_kappa(controller, cfg, global_step, total_steps)
-                _zero_grads(
+                anneal_weight_kappa(controller, cfg, global_step, total_steps)
+                zero_grads(
                     trainable,
                     optimizer,
                     has_master=bool(pairs),
@@ -1025,37 +1033,37 @@ def run_training(
                 accum_loss = None
 
             torch.compiler.cudagraph_mark_step_begin()
-            batch_ids = input_ids.to(device)
-            loss = (
-                kl_lm_loss(run_model, teacher_model, batch_ids)
-                if teacher_model is not None
-                else lm_loss(run_model, batch_ids)
-            )
-            step_loss = (
-                loss.detach() / window_steps if window_steps > 1 else loss.detach()
-            )
-            accum_loss = step_loss if accum_loss is None else accum_loss + step_loss
-            (loss / window_steps if window_steps > 1 else loss).backward()
+            batch_ids = input_ids.to(fabric.device)
+            with fabric.no_backward_sync(
+                run_model, enabled=accum_count < window_steps - 1
+            ):
+                loss = run_model(batch_ids, compute_loss=True, teacher=teacher_model)
+                step_loss = (
+                    loss.detach() / window_steps if window_steps > 1 else loss.detach()
+                )
+                accum_loss = step_loss if accum_loss is None else accum_loss + step_loss
+                fabric.backward(loss / window_steps if window_steps > 1 else loss)
 
             accum_count += 1
             if accum_count < window_steps:
                 continue
             accum_count = 0
 
-            grad_norm = _step_optimizer(
+            grad_norm = step_optimizer(
                 trainable, optimizer, lr_scheduler, pairs, cfg.train.grad_clip
             )
             global_step += 1
 
             if (
-                cfg.logging.log_every_steps > 0
+                writer is not None
+                and cfg.logging.log_every_steps > 0
                 and global_step % cfg.logging.log_every_steps == 0
             ):
-                _log_train_step(
+                log_train_step(
                     writer,
                     controller,
                     optimizer,
-                    device,
+                    fabric.device,
                     step=global_step,
                     loss=accum_loss,
                     grad_norm=grad_norm,
@@ -1065,11 +1073,13 @@ def run_training(
                 cfg.train.save_every_iters > 0
                 and global_step % cfg.train.save_every_iters == 0
             ):
-                save_checkpoint(
+                save_ckpt(
+                    fabric,
                     output_dir / "last.ckpt",
                     controller,
                     optimizer,
                     lr_scheduler,
+                    train_loader,
                     epoch,
                     global_step,
                 )
@@ -1080,9 +1090,9 @@ def run_training(
                 and global_step % cfg.logging.eval_every_iters == 0
             ):
                 run_eval(
-                    run_model,
+                    fabric,
+                    controller,
                     test_loader,
-                    device,
                     writer,
                     global_step,
                     tag=f"step {global_step}",
@@ -1092,19 +1102,25 @@ def run_training(
                 stopped_early = True
                 break
 
-        resume_skip = 0
-        logger.info(f"epoch {epoch} completed in {time.perf_counter() - start:.1f}s")
+        if fabric.is_global_zero:
+            logger.info(
+                f"epoch {epoch} completed in {time.perf_counter() - start:.1f}s"
+            )
         if stopped_early:
-            logger.info(f"stopping early at step {global_step}")
+            if fabric.is_global_zero:
+                logger.info(f"stopping early at step {global_step}")
             break
 
     if global_step != last_saved:
-        save_checkpoint(
+        save_epoch = epoch if stopped_early else epoch + 1
+        save_ckpt(
+            fabric,
             output_dir / "last.ckpt",
             controller,
             optimizer,
             lr_scheduler,
-            min(epoch, cfg.train.epochs - 1),
+            train_loader,
+            save_epoch,
             global_step,
         )
 
@@ -1113,9 +1129,9 @@ def run_training(
         or global_step % cfg.logging.eval_every_iters != 0
     ):
         run_eval(
-            run_model,
+            fabric,
+            controller,
             test_loader,
-            device,
             writer,
             global_step,
             tag=f"final (step {global_step})",
@@ -1131,12 +1147,23 @@ def training_pipeline() -> None:
     )
 
     args = parse_args()
-    device = resolve_device(args.device)
-    output_dir, cfg = resolve_settings(args)
+    fabric = build_fabric(args.device, args.devices)
+    fabric.launch()
+
+    if fabric.device.type == "cuda":
+        torch.set_float32_matmul_precision("high")
+    if fabric.is_global_zero:
+        logger.info(
+            f"using {fabric.device} for training (world_size={fabric.world_size})"
+        )
+
+    output_dir, cfg = resolve_settings(args, fabric)
     cfg.model.validate()
     cfg.train.validate()
-    seed_all(args.seed)
+    fabric.seed_everything(args.seed, workers=True)
 
+    if fabric.local_rank != 0:
+        fabric.barrier()
     model = AutoModelForCausalLM.from_pretrained(cfg.model.model_id, dtype=MODEL_DTYPE)
     untie_and_freeze(
         model,
@@ -1144,17 +1171,21 @@ def training_pipeline() -> None:
         train_head=not cfg.model.use_lora and cfg.model.train_head,
     )
     train_loader, test_loader, calib_blocks = build_loaders(cfg.data, args.workers)
+    if fabric.local_rank == 0:
+        fabric.barrier()
+
     n_batches = loader_num_batches(train_loader)
-    logger.info(
-        f"streaming train loader ready ({n_batches:,} batches)"
-        if n_batches is not None
-        else f"streaming train loader ready ({len(cfg.data.sources)} sources)"
-    )
+    if fabric.is_global_zero:
+        logger.info(
+            f"streaming train loader ready ({n_batches:,} batches)"
+            if n_batches is not None
+            else "streaming train loader ready"
+        )
 
     controller = ModelController(model)
-    controller.to(device)
+    controller.to(fabric.device)
     controller.apply_quant(cfg.model)
-    controller.to(device)
+    controller.to(fabric.device)
 
     if cfg.train.gradient_checkpointing:
         model.gradient_checkpointing_enable(
@@ -1165,22 +1196,41 @@ def training_pipeline() -> None:
     init_activation_q(
         controller,
         calib_blocks,
-        device,
+        fabric.device,
         cfg.model.backend,
         cfg.model.low_precision_backward,
     )
-    optimizer, lr_scheduler, master_pairs = build_optimizer(
-        controller, model, cfg.train
-    )
-    log_trainable_census(controller, model)
+    if fabric.is_global_zero:
+        log_trainable_census(controller, model)
 
-    start_step = 0
+    optimizer, lr_scheduler, master_pairs = build_optimizer(
+        controller, controller.model, cfg.train
+    )
+    run_model, optimizer = fabric.setup(controller, optimizer)
+    train_loader = fabric.setup_dataloaders(
+        train_loader, use_distributed_sampler=False, move_to_device=False
+    )
+
+    start_epoch, start_step = 0, 0
     if args.resume:
-        _, start_step = load_checkpoint(
-            args.resume, controller, optimizer, lr_scheduler, device
+        ckpt_dir = args.resume.expanduser()
+        remainder = fabric.load(
+            ckpt_dir / "last.ckpt",
+            {
+                "model": run_model,
+                "optimizer": optimizer,
+                "lr_scheduler": lr_scheduler,
+                "train_loader": train_loader,
+            },
         )
+        start_epoch = int(remainder.get("epoch", 0))
+        start_step = int(remainder.get("global_step", 0))
         if master_pairs:
-            _sync_master_from_model(master_pairs)
+            sync_master_from_model(master_pairs)
+        if fabric.is_global_zero:
+            logger.info(
+                f"checkpoint loaded from {ckpt_dir} (epoch={start_epoch}, step={start_step})"
+            )
 
     teacher_model: nn.Module | None = None
     if cfg.train.kl_distill:
@@ -1190,31 +1240,41 @@ def training_pipeline() -> None:
             cfg.model.model_id, dtype=MODEL_DTYPE
         )
         untie_and_freeze(teacher_model, freeze_all=True, train_head=False)
-        teacher_model.eval().to(device)
+        teacher_model.eval().to(fabric.device)
         if args.compile:
             for layer in teacher_model.model.layers:
                 layer.compile(dynamic=False, mode="default")
 
-    writer = SummaryWriter(log_dir=str(output_dir / "tensorboard"))
-    run_model = compile_model(controller.model) if args.compile else controller.model
+    base_controller = unwrap_controller(run_model)
+    if args.compile:
+        compile_model(base_controller.model)
+
+    writer = (
+        SummaryWriter(log_dir=str(output_dir / "tensorboard"))
+        if fabric.is_global_zero
+        else None
+    )
     run_training(
-        controller,
+        fabric,
         run_model,
+        base_controller,
         train_loader,
         test_loader,
         optimizer,
         lr_scheduler,
         writer,
-        device,
         cfg,
         output_dir,
+        start_epoch,
         start_step,
         master_pairs=master_pairs,
         teacher_model=teacher_model,
     )
 
-    logger.info("training finished")
-    writer.close()
+    if fabric.is_global_zero:
+        logger.info("training finished")
+    if writer is not None:
+        writer.close()
 
 
 if __name__ == "__main__":
