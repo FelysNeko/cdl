@@ -132,13 +132,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--ignore-steps",
         type=int,
-        default=0,
+        default=10,
         help="Leading continuous steps to ignore before timing effective steps",
     )
     parser.add_argument(
         "--steps",
         type=int,
-        default=10,
+        default=40,
         help="Total steps (ignore_steps + effective_steps)",
     )
     parser.add_argument("--compile", action="store_true", help="Enable torch.compile")
