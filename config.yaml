@@ -2,6 +2,7 @@
 # Full hyperparameter dump matching smollm2.py Config defaults.
 model:
   model_id: HuggingFaceTB/SmolLM2-135M
+  from_scratch: false
   quant_targets:
     - q_proj
     - k_proj
@@ -58,7 +59,6 @@ train:
   train_alpha: false
   quant_adamw_lr: 3.0e-4
   gradient_checkpointing: false
-  fp32_master_weights: true
   lr_decay: cosine
   min_lr_ratio: 0.1
   save_every_iters: 500

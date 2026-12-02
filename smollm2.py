@@ -2,7 +2,6 @@ import argparse
 import json
 import logging
 import math
-import random
 import time
 import uuid
 from collections.abc import Sequence
@@ -21,7 +20,7 @@ from omegaconf import OmegaConf
 from torch import nn
 from torch.utils.data import DataLoader
 from torch.utils.tensorboard import SummaryWriter
-from transformers import AutoModelForCausalLM, LlamaForCausalLM
+from transformers import AutoConfig, AutoModelForCausalLM, LlamaForCausalLM
 from transformers.integrations.sdpa_attention import sdpa_attention_forward
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.models.llama.modeling_llama import LlamaAttention
@@ -72,6 +71,13 @@ MODEL_DTYPE = torch.bfloat16
 KERNEL_VARIANTS = ("torch", "triton")
 BACKEND_VARIANTS = ("native", "nvfp4", "mxfp4", "mxfp8")
 LR_DECAY_VARIANTS = ("constant", "cosine")
+COMPILE_MODES = (
+    "auto",
+    "default",
+    "reduce-overhead",
+    "cudagraph",
+    "max-autotune-no-cudagraphs",
+)
 KV_QUANT_ATTN_NAME = "cdl_kv_quant_sdpa"
 
 
@@ -137,9 +143,6 @@ QUANT_SPEC_MAP: dict[str, QuantVariantSpec] = {
 }
 
 QUANT_VARIANTS = ("none", "ste", *QUANT_SPEC_MAP)
-ACTIVATION_VARIANTS = QUANT_VARIANTS
-WEIGHT_VARIANTS = QUANT_VARIANTS
-KV_VARIANTS = QUANT_VARIANTS
 
 type MasterPairs = list[tuple[nn.Parameter, nn.Parameter]]
 
@@ -147,6 +150,7 @@ type MasterPairs = list[tuple[nn.Parameter, nn.Parameter]]
 @dataclass
 class ModelConfig:
     model_id: str = "HuggingFaceTB/SmolLM2-135M"
+    from_scratch: bool = False
     quant_targets: list[str] = field(
         default_factory=lambda: [
             "q_proj",
@@ -183,16 +187,16 @@ class ModelConfig:
     lora_r: int = 16
     lora_alpha: int = 32
 
-    def validate(self, dtype: torch.dtype = MODEL_DTYPE) -> None:
+    def validate(self) -> None:
         if self.kernel not in KERNEL_VARIANTS:
             raise ValueError(f"unknown kernel {self.kernel!r}")
         if self.backend not in BACKEND_VARIANTS:
             raise ValueError(f"unknown backend {self.backend!r}")
-        if self.activation not in ACTIVATION_VARIANTS:
+        if self.activation not in QUANT_VARIANTS:
             raise ValueError(f"unknown activation variant {self.activation!r}")
-        if self.weight not in WEIGHT_VARIANTS:
+        if self.weight not in QUANT_VARIANTS:
             raise ValueError(f"unknown weight variant {self.weight!r}")
-        if self.kv not in KV_VARIANTS:
+        if self.kv not in QUANT_VARIANTS:
             raise ValueError(f"unknown kv variant {self.kv!r}")
 
         uses_mx = self.backend.startswith("mxfp") or any(
@@ -210,7 +214,7 @@ class ModelConfig:
             (
                 "activation",
                 self.activation,
-                None,
+                self.activation_kappa_bwd,
                 self.activation_q_kappa_bwd,
             ),
             ("kv", self.kv, self.kv_kappa_bwd, self.kv_q_kappa_bwd),
@@ -242,6 +246,10 @@ class ModelConfig:
             raise ValueError(
                 f"skip_last_layers must be >= 0, got {self.skip_last_layers}"
             )
+        if self.from_scratch and (self.use_lora or self.freeze_base):
+            raise ValueError(
+                "from_scratch cannot be combined with use_lora or freeze_base"
+            )
 
 
 @dataclass
@@ -268,17 +276,20 @@ class TrainingConfig:
     train_alpha: bool = False
     quant_adamw_lr: float = 3e-4
     gradient_checkpointing: bool = False
-    fp32_master_weights: bool = True
     lr_decay: str = "cosine"
     min_lr_ratio: float = 0.1
     save_every_iters: int = 500
     kl_distill: bool = False
 
     def validate(self) -> None:
+        if self.epochs < 1:
+            raise ValueError(f"epochs must be >= 1, got {self.epochs}")
         if self.grad_accum_steps < 1:
             raise ValueError(
                 f"grad_accum_steps must be >= 1, got {self.grad_accum_steps}"
             )
+        if self.learning_rate <= 0:
+            raise ValueError(f"learning_rate must be > 0, got {self.learning_rate}")
         if self.warmup_steps < 0:
             raise ValueError(f"warmup_steps must be >= 0, got {self.warmup_steps}")
         if self.lr_decay not in LR_DECAY_VARIANTS:
@@ -300,6 +311,12 @@ class Config:
     train: TrainingConfig = field(default_factory=TrainingConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
 
+    def validate(self) -> None:
+        self.model.validate()
+        self.train.validate()
+        if self.model.from_scratch and self.train.kl_distill:
+            raise ValueError("kl_distill cannot be used with from_scratch")
+
 
 def load_config(yaml_path: Path | str) -> Config:
     raw = OmegaConf.load(yaml_path)
@@ -316,20 +333,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--device", default="auto")
     parser.add_argument("--devices", type=int, default=1)
     parser.add_argument("--compile", action="store_true")
+    parser.add_argument("--compile-mode", choices=COMPILE_MODES, default="auto")
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--run-name", type=str)
     parser.add_argument("--seed", type=int, default=42)
     return parser.parse_args()
-
-
-def resolve_device(name: str) -> torch.device:
-    if name == "auto":
-        name = "cuda" if torch.cuda.is_available() else "cpu"
-    device = torch.device(name)
-    logger.info(f"using {device} for training device")
-    if device.type == "cuda":
-        torch.set_float32_matmul_precision("high")
-    return device
 
 
 def build_fabric(device: str, devices: int) -> L.Fabric:
@@ -352,7 +360,8 @@ def build_fabric(device: str, devices: int) -> L.Fabric:
 
 def resolve_settings(args: argparse.Namespace, fabric: L.Fabric) -> tuple[Path, Config]:
     if args.resume:
-        resume_dir: Path = args.resume.expanduser()
+        resume_path: Path = args.resume.expanduser()
+        resume_dir = resume_path.parent if resume_path.is_file() else resume_path
         yaml_path = resume_dir / "config.yaml"
         if fabric.is_global_zero:
             logger.info(f"using {yaml_path} as config file")
@@ -379,13 +388,6 @@ def resolve_settings(args: argparse.Namespace, fabric: L.Fabric) -> tuple[Path, 
             json.dump(vars(args).copy(), f, indent=2, default=str)
     output_dir = Path(fabric.broadcast(str(output_dir), src=0))
     return output_dir, cfg
-
-
-def seed_all(seed: int) -> None:
-    random.seed(seed)
-    torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
 
 
 def ste_simulation(cfg: ModelConfig) -> str:
@@ -547,13 +549,13 @@ class ModelController(QLinearMixin, CascadedCdlQuantMixin, ExtendedCdlQuantMixin
                 )
             )
             qlinear.set_weight_quant(build_weight_quant(cfg, qlinear.weight, dtype))
-            qlinear.set_backend("native", False)
             setattr(parent, leaf, qlinear)
 
         if cfg.kv != "none":
-            ALL_ATTENTION_FUNCTIONS.register(
-                KV_QUANT_ATTN_NAME, kv_quant_sdpa_attention_forward
-            )
+            if KV_QUANT_ATTN_NAME not in ALL_ATTENTION_FUNCTIONS:
+                ALL_ATTENTION_FUNCTIONS.register(
+                    KV_QUANT_ATTN_NAME, kv_quant_sdpa_attention_forward
+                )
             self.model.config._attn_implementation = KV_QUANT_ATTN_NAME
             for module in self.modules():
                 if id(module) in skip_modules or not isinstance(module, LlamaAttention):
@@ -617,13 +619,51 @@ def untie_and_freeze(
         head.weight = nn.Parameter(embed.weight.detach().clone())
 
     model.requires_grad_(not freeze_all)
-    if freeze_all:
-        embed.requires_grad_(False)
-        for name, param in model.named_parameters():
-            if name.endswith(".weight") and "norm" in name:
-                param.requires_grad_(False)
     if train_head:
         head.weight.requires_grad_(True)
+
+
+def build_model(cfg: ModelConfig, device: torch.device) -> LlamaForCausalLM:
+    if cfg.from_scratch:
+        hf_config = AutoConfig.from_pretrained(cfg.model_id)
+        with torch.device(device):
+            model = AutoModelForCausalLM.from_config(hf_config, dtype=MODEL_DTYPE)
+    else:
+        model = AutoModelForCausalLM.from_pretrained(
+            cfg.model_id, dtype=MODEL_DTYPE
+        ).to(device)
+    untie_and_freeze(
+        model,
+        freeze_all=cfg.use_lora or cfg.freeze_base,
+        train_head=not cfg.use_lora and cfg.train_head,
+    )
+    return model
+
+
+def build_controller(
+    model: LlamaForCausalLM,
+    cfg: ModelConfig,
+    device: torch.device,
+    calib_blocks: torch.Tensor,
+    *,
+    gradient_checkpointing: bool = False,
+) -> ModelController:
+    controller = ModelController(model)
+    controller.apply_quant(cfg)
+    controller.to(device)
+    if gradient_checkpointing:
+        model.gradient_checkpointing_enable(
+            gradient_checkpointing_kwargs={"use_reentrant": False}
+        )
+        model.enable_input_require_grads()
+    init_activation_q(
+        controller,
+        calib_blocks,
+        device,
+        cfg.backend,
+        cfg.low_precision_backward,
+    )
+    return controller
 
 
 def init_activation_q(
@@ -686,7 +726,7 @@ def build_optimizer(
     master_pairs: MasterPairs = []
 
     def opt_param(p: nn.Parameter) -> nn.Parameter:
-        if cfg.fp32_master_weights and p.dtype != torch.float32:
+        if p.dtype != torch.float32:
             master = nn.Parameter(p.detach().float().clone())
             master_pairs.append((p, master))
             return master
@@ -736,16 +776,7 @@ def sync_master_from_model(master_pairs: MasterPairs) -> None:
         master_p.data.copy_(model_p.data)
 
 
-def zero_grads(
-    trainable: list[nn.Parameter],
-    optimizer: torch.optim.Optimizer,
-    *,
-    has_master: bool,
-    set_to_none: bool,
-) -> None:
-    if not has_master:
-        optimizer.zero_grad(set_to_none=set_to_none)
-        return
+def zero_grads(trainable: list[nn.Parameter], *, set_to_none: bool) -> None:
     for p in trainable:
         if set_to_none:
             p.grad = None
@@ -761,18 +792,15 @@ def step_optimizer(
     grad_clip: float,
 ) -> torch.Tensor:
     grad_norm = torch.nn.utils.clip_grad_norm_(trainable, grad_clip)
-    if not master_pairs:
+    with torch.no_grad():
+        for model_p, master_p in master_pairs:
+            if model_p.grad is not None:
+                if master_p.grad is None:
+                    master_p.grad = torch.empty_like(master_p)
+                master_p.grad.copy_(model_p.grad)
         optimizer.step()
-    else:
-        with torch.no_grad():
-            for model_p, master_p in master_pairs:
-                if model_p.grad is not None:
-                    if master_p.grad is None:
-                        master_p.grad = torch.empty_like(master_p)
-                    master_p.grad.copy_(model_p.grad)
-            optimizer.step()
-            for model_p, master_p in master_pairs:
-                model_p.data.copy_(master_p.data)
+        for model_p, master_p in master_pairs:
+            model_p.data.copy_(master_p.data)
     lr_scheduler.step()
     return grad_norm
 
@@ -841,6 +869,19 @@ def run_eval(
     fabric.barrier()
 
 
+def resolve_compile_mode(model: nn.Module, mode: str | None = None) -> str:
+    if mode is None or mode == "auto":
+        use_ckpt = (
+            model.is_activation_checkpointing
+            if hasattr(model, "is_activation_checkpointing")
+            else getattr(model, "is_gradient_checkpointing", False)
+        )
+        return "default" if use_ckpt else "reduce-overhead"
+    if mode == "cudagraph":
+        return "reduce-overhead"
+    return mode
+
+
 def compile_model(model: nn.Module, *, mode: str | None = None) -> nn.Module:
     torch._dynamo.config.cache_size_limit = 128
 
@@ -860,12 +901,12 @@ def compile_model(model: nn.Module, *, mode: str | None = None) -> nn.Module:
         torch.cuda.empty_cache()
 
     layers = model.model.layers
-    if mode is None:
-        use_ckpt = getattr(model, "is_gradient_checkpointing", False)
-        mode = "default" if use_ckpt else "reduce-overhead"
+    resolved = resolve_compile_mode(model, mode)
     for layer in layers:
-        layer.compile(dynamic=False, mode=mode)
-    logger.info(f"torch.compile enabled on {len(layers)} decoder layers (mode={mode})")
+        layer.compile(dynamic=False, mode=resolved)
+    logger.info(
+        f"torch.compile enabled on {len(layers)} decoder layers (mode={resolved})"
+    )
     return model
 
 
@@ -960,14 +1001,13 @@ def run_training(
     output_dir: Path,
     start_epoch: int,
     start_step: int,
-    master_pairs: MasterPairs | None = None,
+    master_pairs: MasterPairs,
     teacher_model: nn.Module | None = None,
 ) -> int:
     if cfg.train.max_steps and start_step >= cfg.train.max_steps:
         return start_step
 
     trainable = [p for p in controller.model.parameters() if p.requires_grad]
-    pairs = master_pairs or []
     grad_accum = cfg.train.grad_accum_steps
     init_grad_buffers_if_accum(trainable, grad_accum)
 
@@ -1019,12 +1059,7 @@ def run_training(
         for batch_idx, input_ids in enumerate(progress):
             if accum_count == 0:
                 anneal_weight_kappa(controller, cfg, global_step, total_steps)
-                zero_grads(
-                    trainable,
-                    optimizer,
-                    has_master=bool(pairs),
-                    set_to_none=grad_accum == 1,
-                )
+                zero_grads(trainable, set_to_none=grad_accum == 1)
                 window_steps = (
                     min(grad_accum, batches_per_epoch - batch_idx)
                     if batches_per_epoch is not None
@@ -1050,7 +1085,7 @@ def run_training(
             accum_count = 0
 
             grad_norm = step_optimizer(
-                trainable, optimizer, lr_scheduler, pairs, cfg.train.grad_clip
+                trainable, optimizer, lr_scheduler, master_pairs, cfg.train.grad_clip
             )
             global_step += 1
 
@@ -1158,18 +1193,12 @@ def training_pipeline() -> None:
         )
 
     output_dir, cfg = resolve_settings(args, fabric)
-    cfg.model.validate()
-    cfg.train.validate()
+    cfg.validate()
     fabric.seed_everything(args.seed, workers=True)
 
     if fabric.local_rank != 0:
         fabric.barrier()
-    model = AutoModelForCausalLM.from_pretrained(cfg.model.model_id, dtype=MODEL_DTYPE)
-    untie_and_freeze(
-        model,
-        freeze_all=cfg.model.use_lora or cfg.model.freeze_base,
-        train_head=not cfg.model.use_lora and cfg.model.train_head,
-    )
+    model = build_model(cfg.model, fabric.device)
     train_loader, test_loader, calib_blocks = build_loaders(cfg.data, args.workers)
     if fabric.local_rank == 0:
         fabric.barrier()
@@ -1182,30 +1211,21 @@ def training_pipeline() -> None:
             else "streaming train loader ready"
         )
 
-    controller = ModelController(model)
-    controller.to(fabric.device)
-    controller.apply_quant(cfg.model)
-    controller.to(fabric.device)
-
-    if cfg.train.gradient_checkpointing:
-        model.gradient_checkpointing_enable(
-            gradient_checkpointing_kwargs={"use_reentrant": False}
-        )
-        model.enable_input_require_grads()
-
-    init_activation_q(
-        controller,
-        calib_blocks,
+    controller = build_controller(
+        model,
+        cfg.model,
         fabric.device,
-        cfg.model.backend,
-        cfg.model.low_precision_backward,
+        calib_blocks,
+        gradient_checkpointing=cfg.train.gradient_checkpointing,
     )
     if fabric.is_global_zero:
-        log_trainable_census(controller, model)
+        log_trainable_census(controller, controller.model)
 
     optimizer, lr_scheduler, master_pairs = build_optimizer(
         controller, controller.model, cfg.train
     )
+    if args.compile:
+        compile_model(controller.model, mode=args.compile_mode)
     run_model, optimizer = fabric.setup(controller, optimizer)
     train_loader = fabric.setup_dataloaders(
         train_loader, use_distributed_sampler=False, move_to_device=False
@@ -1213,9 +1233,8 @@ def training_pipeline() -> None:
 
     start_epoch, start_step = 0, 0
     if args.resume:
-        ckpt_dir = args.resume.expanduser()
         remainder = fabric.load(
-            ckpt_dir / "last.ckpt",
+            output_dir / "last.ckpt",
             {
                 "model": run_model,
                 "optimizer": optimizer,
@@ -1225,29 +1244,26 @@ def training_pipeline() -> None:
         )
         start_epoch = int(remainder.get("epoch", 0))
         start_step = int(remainder.get("global_step", 0))
-        if master_pairs:
-            sync_master_from_model(master_pairs)
+        sync_master_from_model(master_pairs)
         if fabric.is_global_zero:
             logger.info(
-                f"checkpoint loaded from {ckpt_dir} (epoch={start_epoch}, step={start_step})"
+                f"checkpoint loaded from {output_dir} (epoch={start_epoch}, step={start_step})"
             )
 
     teacher_model: nn.Module | None = None
     if cfg.train.kl_distill:
-        if model.lm_head.bias is not None:
+        if controller.model.lm_head.bias is not None:
             raise ValueError("kl_distill requires lm_head without bias")
         teacher_model = AutoModelForCausalLM.from_pretrained(
             cfg.model.model_id, dtype=MODEL_DTYPE
-        )
+        ).to(fabric.device)
         untie_and_freeze(teacher_model, freeze_all=True, train_head=False)
-        teacher_model.eval().to(fabric.device)
+        teacher_model.eval()
         if args.compile:
             for layer in teacher_model.model.layers:
                 layer.compile(dynamic=False, mode="default")
 
     base_controller = unwrap_controller(run_model)
-    if args.compile:
-        compile_model(base_controller.model)
 
     writer = (
         SummaryWriter(log_dir=str(output_dir / "tensorboard"))
@@ -1267,7 +1283,7 @@ def training_pipeline() -> None:
         output_dir,
         start_epoch,
         start_step,
-        master_pairs=master_pairs,
+        master_pairs,
         teacher_model=teacher_model,
     )
 

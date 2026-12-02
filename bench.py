@@ -1,11 +1,3 @@
-"""Synthetic pretraining throughput benchmark for NVFP4 and BF16 variants.
-
-Simulates the forward + backward CE pretraining step from ``smollm2.py``
-(synthetic token batch, optional ``--compile``, plus peak CUDA memory and
-tokens/s reporting) without loading any text corpus or allocating optimizer
-state.
-"""
-
 import argparse
 import gc
 import json
@@ -13,19 +5,17 @@ import logging
 import time
 from typing import Literal
 
+import lightning as L
 import torch
-from transformers import AutoConfig, AutoModelForCausalLM
 
 from smollm2 import (
-    MODEL_DTYPE,
+    COMPILE_MODES,
     ModelConfig,
-    ModelController,
+    build_controller,
+    build_model,
     compile_model,
-    init_activation_q,
     lm_loss,
-    resolve_device,
-    seed_all,
-    untie_and_freeze,
+    resolve_compile_mode,
 )
 
 VariantName = Literal["identity-identity", "ste-ste", "ccdl-ste", "ccdl-ecdl"]
@@ -34,19 +24,15 @@ logger = logging.getLogger(__name__)
 
 
 def build_variant_configs(model_id: str) -> dict[VariantName, ModelConfig]:
-    """Return locked native BF16 and NVFP4 (2D+G4) pretraining ModelConfig presets."""
     common_model = {
         "model_id": model_id,
+        "from_scratch": True,
         "weight_kappa": 64.0,
-        "weight_kappa_end": None,
         "activation_kappa": 16.0,
         "kv_kappa": 16.0,
         "block_size": 16,
         "weight_block_2d": True,
-        "skip_last_layers": 0,
         "kernel": "triton",
-        "use_lora": False,
-        "freeze_base": False,
         "train_head": True,
     }
     nvfp4_model = {
@@ -101,9 +87,18 @@ def build_variant_configs(model_id: str) -> dict[VariantName, ModelConfig]:
     }
 
 
-def _sync(device: torch.device) -> None:
+def sync_device(device: torch.device) -> None:
     if device.type == "cuda":
         torch.cuda.synchronize(device)
+
+
+def resolve_device(name: str) -> torch.device:
+    if name == "auto":
+        name = "cuda" if torch.cuda.is_available() else "cpu"
+    device = torch.device(name)
+    if device.type == "cuda":
+        torch.set_float32_matmul_precision("high")
+    return device
 
 
 def parse_args() -> argparse.Namespace:
@@ -142,9 +137,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--compile-mode",
         type=str,
-        choices=["auto", "default", "reduce-overhead", "max-autotune-no-cudagraphs"],
+        choices=COMPILE_MODES,
         default="auto",
-        help="torch.compile mode ('auto' picks default with checkpointing, else reduce-overhead)",
+        help="torch.compile mode ('auto' picks default with checkpointing, else cudagraph/reduce-overhead)",
     )
     parser.add_argument(
         "--gradient-checkpointing",
@@ -156,14 +151,10 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def _run_step(
-    controller_model: torch.nn.Module,
-    run_model: torch.nn.Module,
-    batch: torch.Tensor,
-) -> None:
-    controller_model.zero_grad(set_to_none=True)
+def run_step(model: torch.nn.Module, batch: torch.Tensor) -> None:
+    model.zero_grad(set_to_none=True)
     torch.compiler.cudagraph_mark_step_begin()
-    lm_loss(run_model, batch).backward()
+    lm_loss(model, batch).backward()
 
 
 def main() -> None:
@@ -182,7 +173,7 @@ def main() -> None:
         raise ValueError(
             f"ignore_steps must be in [0, steps), got ignore_steps={args.ignore_steps}, steps={args.steps}"
         )
-    seed_all(args.seed)
+    L.seed_everything(args.seed)
     device = resolve_device(args.device)
 
     model_cfg = build_variant_configs(args.model)[args.variant]
@@ -193,37 +184,20 @@ def main() -> None:
         f"bs={args.batch_size} seq={args.seq_length} compile={args.compile}"
     )
 
-    hf_config = AutoConfig.from_pretrained(args.model)
-    with torch.device(device):
-        model = AutoModelForCausalLM.from_config(hf_config, dtype=MODEL_DTYPE)
+    model = build_model(model_cfg, device)
     vocab_size = model.config.vocab_size
-    untie_and_freeze(model, freeze_all=False, train_head=True)
-
-    controller = ModelController(model)
-    controller.apply_quant(model_cfg)
-    controller.to(device)
-
-    if args.gradient_checkpointing:
-        model.gradient_checkpointing_enable(
-            gradient_checkpointing_kwargs={"use_reentrant": False}
-        )
-        model.enable_input_require_grads()
-
     calib_blocks = torch.randint(0, vocab_size, (8, args.seq_length), dtype=torch.long)
-    init_activation_q(
-        controller,
-        calib_blocks,
+    controller = build_controller(
+        model,
+        model_cfg,
         device,
-        model_cfg.backend,
-        model_cfg.low_precision_backward,
+        calib_blocks,
+        gradient_checkpointing=args.gradient_checkpointing,
     )
 
-    compile_mode = None if args.compile_mode == "auto" else args.compile_mode
-    run_model = (
-        compile_model(controller.model, mode=compile_mode)
-        if args.compile
-        else controller.model
-    )
+    if args.compile:
+        compile_model(controller.model, mode=args.compile_mode)
+    run_model = controller.model
     run_model.train()
 
     synthetic_batch = torch.randint(
@@ -235,12 +209,12 @@ def main() -> None:
     )
 
     for _ in range(args.warmup_steps):
-        _run_step(controller.model, run_model, synthetic_batch)
+        run_step(run_model, synthetic_batch)
         if device.type == "cuda":
             gc.collect()
             torch.cuda.empty_cache()
 
-    _sync(device)
+    sync_device(device)
     warmup_peak_mem_gb = (
         torch.cuda.max_memory_allocated(device) / 2**30
         if device.type == "cuda"
@@ -248,17 +222,17 @@ def main() -> None:
     )
 
     for _ in range(args.ignore_steps):
-        _run_step(controller.model, run_model, synthetic_batch)
+        run_step(run_model, synthetic_batch)
 
-    _sync(device)
+    sync_device(device)
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
 
     effective_steps = args.steps - args.ignore_steps
     t0 = time.perf_counter()
     for _ in range(effective_steps):
-        _run_step(controller.model, run_model, synthetic_batch)
-    _sync(device)
+        run_step(run_model, synthetic_batch)
+    sync_device(device)
     elapsed = time.perf_counter() - t0
 
     peak_mem_gb = (
@@ -266,11 +240,7 @@ def main() -> None:
         if device.type == "cuda"
         else 0.0
     )
-    resolved_mode = (
-        ("default" if args.gradient_checkpointing else "reduce-overhead")
-        if args.compile_mode == "auto"
-        else args.compile_mode
-    )
+    resolved_mode = resolve_compile_mode(run_model, args.compile_mode)
     tokens_per_step = args.batch_size * args.seq_length
     result = {
         "model": args.model,
