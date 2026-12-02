@@ -9,6 +9,7 @@ import lightning as L
 import torch
 
 from smollm2 import (
+    BACKEND_VARIANTS,
     COMPILE_MODES,
     ModelConfig,
     build_controller,
@@ -23,68 +24,70 @@ VariantName = Literal["identity-identity", "ste-ste", "ccdl-ste", "ccdl-ecdl"]
 logger = logging.getLogger(__name__)
 
 
-def build_variant_configs(model_id: str) -> dict[VariantName, ModelConfig]:
-    common_model = {
-        "model_id": model_id,
-        "from_scratch": True,
-        "weight_kappa": 64.0,
-        "activation_kappa": 16.0,
-        "kv_kappa": 16.0,
-        "block_size": 16,
-        "weight_block_2d": True,
-        "kernel": "triton",
-        "train_head": True,
-    }
-    nvfp4_model = {
-        **common_model,
-        "backend": "nvfp4",
-        "low_precision_backward": True,
-    }
+def build_variant_config(
+    model_id: str, variant: VariantName, backend: str = "auto"
+) -> ModelConfig:
+    if backend == "auto":
+        backend = "native" if variant == "identity-identity" else "nvfp4"
+    if variant == "identity-identity" and backend != "native":
+        raise ValueError(
+            f"variant 'identity-identity' only supports backend='native', got {backend!r}"
+        )
 
-    return {
-        "identity-identity": ModelConfig(
-            **common_model,
-            backend="native",
-            low_precision_backward=False,
-            weight="none",
-            activation="none",
-            kv="none",
-            weight_kappa_bwd=None,
-            weight_q_kappa_bwd=None,
-            activation_kappa_bwd=None,
-            kv_kappa_bwd=None,
-        ),
-        "ste-ste": ModelConfig(
-            **nvfp4_model,
-            weight="ste",
-            activation="ste",
-            kv="ste",
-            weight_kappa_bwd=None,
-            weight_q_kappa_bwd=None,
-            activation_kappa_bwd=None,
-            kv_kappa_bwd=None,
-        ),
-        "ccdl-ste": ModelConfig(
-            **nvfp4_model,
-            weight="nvfp4_ccdl",
-            activation="ste",
-            kv="ste",
-            weight_kappa_bwd=8.0,
-            weight_q_kappa_bwd=2.0,
-            activation_kappa_bwd=None,
-            kv_kappa_bwd=None,
-        ),
-        "ccdl-ecdl": ModelConfig(
-            **nvfp4_model,
-            weight="nvfp4_ccdl",
-            activation="nvfp4_ecdl",
-            kv="nvfp4_ecdl",
-            weight_kappa_bwd=8.0,
-            weight_q_kappa_bwd=2.0,
-            activation_kappa_bwd=2.0,
-            kv_kappa_bwd=2.0,
-        ),
+    fmt = backend if backend.startswith("mxfp") else "nvfp4"
+    block_size = 32 if backend.startswith("mxfp") else 16
+    variant_specs: dict[VariantName, dict[str, str | float | None]] = {
+        "identity-identity": {
+            "weight": "none",
+            "activation": "none",
+            "kv": "none",
+            "weight_kappa_bwd": None,
+            "weight_q_kappa_bwd": None,
+            "activation_kappa_bwd": None,
+            "kv_kappa_bwd": None,
+        },
+        "ste-ste": {
+            "weight": "ste",
+            "activation": "ste",
+            "kv": "ste",
+            "weight_kappa_bwd": None,
+            "weight_q_kappa_bwd": None,
+            "activation_kappa_bwd": None,
+            "kv_kappa_bwd": None,
+        },
+        "ccdl-ste": {
+            "weight": f"{fmt}_ccdl",
+            "activation": "ste",
+            "kv": "ste",
+            "weight_kappa_bwd": 8.0,
+            "weight_q_kappa_bwd": 2.0,
+            "activation_kappa_bwd": None,
+            "kv_kappa_bwd": None,
+        },
+        "ccdl-ecdl": {
+            "weight": f"{fmt}_ccdl",
+            "activation": f"{fmt}_ecdl",
+            "kv": f"{fmt}_ecdl",
+            "weight_kappa_bwd": 8.0,
+            "weight_q_kappa_bwd": 2.0,
+            "activation_kappa_bwd": 2.0,
+            "kv_kappa_bwd": 2.0,
+        },
     }
+    return ModelConfig(
+        model_id=model_id,
+        from_scratch=True,
+        backend=backend,
+        low_precision_backward=backend == "nvfp4",
+        block_size=block_size,
+        weight_block_2d=True,
+        weight_kappa=64.0,
+        activation_kappa=16.0,
+        kv_kappa=16.0,
+        kernel="triton",
+        train_head=True,
+        **variant_specs[variant],  # type: ignore[arg-type]
+    )
 
 
 def sync_device(device: torch.device) -> None:
@@ -114,6 +117,13 @@ def parse_args() -> argparse.Namespace:
         choices=["identity-identity", "ste-ste", "ccdl-ste", "ccdl-ecdl"],
         default="ccdl-ste",
         help="Quantization variant preset",
+    )
+    parser.add_argument(
+        "--backend",
+        type=str,
+        choices=("auto", *BACKEND_VARIANTS),
+        default="auto",
+        help="Matmul backend ('auto' picks native for identity-identity, else nvfp4)",
     )
     parser.add_argument("--seq-length", type=int, default=2048, help="Sequence length")
     parser.add_argument(
@@ -173,6 +183,9 @@ def main() -> None:
             f"ignore_steps must be in [0, steps), got ignore_steps={args.ignore_steps}, steps={args.steps}"
         )
 
+    model_cfg = build_variant_config(args.model, args.variant, args.backend)
+    model_cfg.validate()
+
     fabric = build_fabric(args.device, args.devices)
     fabric.launch()
     if fabric.device.type == "cuda":
@@ -181,13 +194,10 @@ def main() -> None:
         logging.getLogger().setLevel(logging.WARNING)
     fabric.seed_everything(args.seed)
 
-    model_cfg = build_variant_configs(args.model)[args.variant]
-    model_cfg.validate()
-
     if fabric.is_global_zero:
         logger.info(
             f"pretrain bench: model={args.model} variant={args.variant} "
-            f"bs={args.batch_size} seq={args.seq_length} "
+            f"backend={model_cfg.backend} bs={args.batch_size} seq={args.seq_length} "
             f"world_size={fabric.world_size} compile={args.compile}"
         )
 
@@ -263,6 +273,7 @@ def main() -> None:
         result = {
             "model": args.model,
             "variant": args.variant,
+            "backend": model_cfg.backend,
             "world_size": fabric.world_size,
             "batch_size": args.batch_size,
             "global_batch_size": args.batch_size * fabric.world_size,
