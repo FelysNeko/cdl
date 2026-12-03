@@ -9,6 +9,7 @@ from torch import nn
 from cdl.api.format import Format
 from cdl.api.quant import QTensor, Quant
 from cdl.core.ccdl import cascaded_cdl_forward, cascaded_nearest_round
+from cdl.core.ecdl import get_block_absmax
 from cdl.model.components.quant.block import (
     group_blocks_by_dims,
     ungroup_blocks,
@@ -139,10 +140,24 @@ class CascadedCdlQuant(Quant):
         self.log_q_init.copy_(log_q_tensor)
 
     @torch.no_grad()
-    def init_q_from_block_amax(self, block_amax: torch.Tensor) -> None:
-        q_tensor = block_amax / self.theta_format.level[-1]
-        log_q_tensor = q_tensor.clamp_min(torch.finfo(torch.float32).tiny).log()
-        self.copy_log_q(log_q_tensor)
+    def copy_log_alpha(self, log_alpha_tensor: torch.Tensor) -> None:
+        self.log_alpha.copy_(log_alpha_tensor)
+
+    @torch.no_grad()
+    def copy_scale_and_alpha(
+        self, q_indices: torch.Tensor, alpha: torch.Tensor
+    ) -> None:
+        q_scale = self.q_format.level[
+            q_indices.to(device=self.q_format.level.device, dtype=torch.long)
+        ].to(device=q_indices.device, dtype=torch.float32)
+        self.copy_log_q(q_scale.log())
+        self.copy_log_alpha(
+            alpha.float().clamp_min(torch.finfo(torch.float32).tiny).log()
+        )
+
+    @torch.no_grad()
+    def init_from_block_amax(self, block_amax: torch.Tensor) -> None:
+        pass
 
     def group_tensor_into_blocks(
         self, x: torch.Tensor
@@ -275,7 +290,7 @@ class CascadedCdlQuantForWeight(CascadedCdlQuant):
             theta_kappa_backward,
             q_kappa_backward,
         )
-        self.init_q_from_weight(weight)
+        self.init_from_weight(weight)
         self.initialized = True
 
     def get_q_lr(self, eta: float) -> float:
@@ -289,10 +304,9 @@ class CascadedCdlQuantForWeight(CascadedCdlQuant):
         return eta / math.sqrt(n * (2 ** (bits - 1)))
 
     @torch.no_grad()
-    def init_q_from_weight(self, weight: torch.Tensor) -> None:
+    def init_from_weight(self, weight: torch.Tensor) -> None:
         blocked, block_mask, _ = self.group_tensor_into_blocks(weight)
-        reduce_dims = tuple(i for i, is_block in enumerate(block_mask) if is_block)
-        self.init_q_from_block_amax(blocked.abs().amax(dim=reduce_dims, keepdim=True))
+        self.init_from_block_amax(get_block_absmax(blocked, block_mask))
 
 
 class CascadedCdlQuantMixin(BatchNormBatchStatsMixin):
@@ -398,5 +412,5 @@ class CascadedCdlQuantMixin(BatchNormBatchStatsMixin):
 
         for m in modules:
             assert m in stats
-            m.init_q_from_block_amax(stats[m])
+            m.init_from_block_amax(stats[m])
             m.initialized = True

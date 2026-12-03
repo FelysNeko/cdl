@@ -5,6 +5,7 @@ from typing import Literal
 import torch
 
 from cdl.api.quant import QTensor
+from cdl.core.ecdl import compute_ocp_scale
 from cdl.core.format.fp8 import E4M3, E8M0
 from cdl.core.kernel import mxfp8_ccdl_quant
 from cdl.core.kernel.dequant import mxfp8_dequant
@@ -14,6 +15,7 @@ from cdl.model.components.quant.block import (
     ungroup_blocks,
 )
 from cdl.model.components.quant.ccdl.ccdl import (
+    CascadedCdlQuant,
     CascadedCdlQuantForActivation,
     CascadedCdlQuantForWeight,
     CascadedCdlTensor,
@@ -80,7 +82,18 @@ class PackedMxfp8CascadedCdlTensor(QTensor):
         return self.raw
 
 
-class Mxfp8CascadedCdlQuantForActivation(CascadedCdlQuantForActivation):
+class Mxfp8Init(CascadedCdlQuant):
+    @torch.no_grad()
+    def init_from_block_amax(self, block_amax: torch.Tensor) -> None:
+        q_indices, alpha = compute_ocp_scale(
+            block_amax,
+            (False,) * block_amax.ndim,
+            self.theta_format,
+        )
+        self.copy_scale_and_alpha(q_indices, alpha)
+
+
+class Mxfp8CascadedCdlQuantForActivation(Mxfp8Init, CascadedCdlQuantForActivation):
     tensor = Mxfp8CascadedCdlTensor
 
     def __init__(
@@ -139,7 +152,7 @@ class Mxfp8CascadedCdlQuantForActivation(CascadedCdlQuantForActivation):
         )
 
 
-class Mxfp8CascadedCdlQuantForWeight(CascadedCdlQuantForWeight):
+class Mxfp8CascadedCdlQuantForWeight(Mxfp8Init, CascadedCdlQuantForWeight):
     tensor = Mxfp8CascadedCdlTensor
 
     def __init__(
