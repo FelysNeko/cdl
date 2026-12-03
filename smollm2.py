@@ -882,6 +882,8 @@ def resolve_compile_mode(model: nn.Module, mode: str | None = None) -> str:
 
 def compile_model(model: nn.Module, *, mode: str | None = None) -> nn.Module:
     torch._dynamo.config.cache_size_limit = 128
+    # Avoid DDPOptimizer splitting decoder layers across 0-stride carrier proxies.
+    torch._dynamo.config.optimize_ddp = False
 
     device = next(model.parameters()).device
     if device.type == "cuda":
@@ -1225,6 +1227,8 @@ def training_pipeline() -> None:
     if args.compile:
         compile_model(controller.model, mode=args.compile_mode)
     run_model, optimizer = fabric.setup(controller, optimizer)
+    # DDP broadcasts rank-0 weights inside fabric.setup; resync FP32 master copies on every rank.
+    sync_master_from_model(master_pairs)
     train_loader = fabric.setup_dataloaders(
         train_loader, use_distributed_sampler=False, move_to_device=False
     )
