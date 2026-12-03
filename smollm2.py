@@ -627,11 +627,11 @@ def build_model(cfg: ModelConfig, device: torch.device) -> LlamaForCausalLM:
     if cfg.from_scratch:
         hf_config = AutoConfig.from_pretrained(cfg.model_id)
         with torch.device(device):
-            model = AutoModelForCausalLM.from_config(hf_config, dtype=MODEL_DTYPE)
-    else:
-        model = AutoModelForCausalLM.from_pretrained(
-            cfg.model_id, dtype=MODEL_DTYPE
-        ).to(device)
+            return AutoModelForCausalLM.from_config(hf_config, dtype=MODEL_DTYPE)
+
+    model = AutoModelForCausalLM.from_pretrained(cfg.model_id, dtype=MODEL_DTYPE).to(
+        device
+    )
     untie_and_freeze(
         model,
         freeze_all=cfg.use_lora or cfg.freeze_base,
