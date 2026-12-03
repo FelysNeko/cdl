@@ -169,7 +169,6 @@ def _launch_ccdl_bwd_2d(
     q: torch.Tensor,
     q_kappa: float,
     q_width: int,
-    packed_scale: torch.Tensor,
     alpha: torch.Tensor,
     fmt: FormatSpec,
     need_dq: bool,
@@ -181,7 +180,6 @@ def _launch_ccdl_bwd_2d(
     ntiles = m * nb_r * nb_c
     g = grad_proxy.reshape(m, h, k).contiguous()
     lq, qs = flatten_q_2d(lead, nb_r, nb_c, q)
-    ps_flat = packed_scale.reshape(-1, nb_r, nb_c).contiguous()
 
     dtheta = theta.new_empty((m, h, k), dtype=theta.dtype)
     dq = (
@@ -208,8 +206,6 @@ def _launch_ccdl_bwd_2d(
             fmt.q_gap,
             q_kappa,
             fmt.q_ordinal,
-            ps_flat,
-            0 if qs == 0 else nb_r * nb_c,
             alpha,
             dtheta,
             dq if need_dq else dtheta,
@@ -223,7 +219,6 @@ def _launch_ccdl_bwd_2d(
             TW=theta_width,
             QN=fmt.qn,
             QW=q_width,
-            SCALE_BIAS=fmt.scale_bias,
             NEED_DQ=need_dq,
             NEED_DAL=need_dal,
             num_warps=4,
@@ -240,7 +235,6 @@ def launch_ccdl_bwd(
     q: torch.Tensor,
     q_kappa: float,
     q_width: int,
-    packed_scale: torch.Tensor,
     alpha: torch.Tensor,
     fmt: FormatSpec,
     need_dq: bool,
@@ -256,7 +250,6 @@ def launch_ccdl_bwd(
             q,
             q_kappa,
             q_width,
-            packed_scale,
             alpha,
             fmt,
             need_dq,
@@ -266,7 +259,6 @@ def launch_ccdl_bwd(
     k = nb * tpb
     g = grad_proxy.reshape(m, k)
     lq, qs = flatten_q(lead, nb, q)
-    ps_flat = packed_scale.reshape(-1, nb)
 
     dtheta = theta.new_empty((m, k), dtype=theta.dtype)
     dq = (
@@ -294,8 +286,6 @@ def launch_ccdl_bwd(
             fmt.q_gap,
             q_kappa,
             fmt.q_ordinal,
-            ps_flat,
-            0 if qs == 0 else nb,
             alpha,
             dtheta,
             dq if need_dq else dtheta,
@@ -310,7 +300,6 @@ def launch_ccdl_bwd(
             TW=theta_width,
             QN=fmt.qn,
             QW=q_width,
-            SCALE_BIAS=fmt.scale_bias,
             NEED_DQ=need_dq,
             NEED_DAL=need_dal,
         )

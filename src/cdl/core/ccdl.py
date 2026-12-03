@@ -8,6 +8,7 @@ def cdl_forward(
     theta: torch.Tensor,
     f: Format,
     q: torch.Tensor,
+    q_backward: torch.Tensor | None,
     kappa_forward: float,
     kappa_backward: float | None,
     companded: bool,
@@ -24,12 +25,17 @@ def cdl_forward(
             num_quantized_params,
         )
 
-    if kappa_backward is None:
+    if kappa_backward is None and q_backward is None:
         proxy_pmf, proxy_indices = pmf, indices
+        proxy_q = q
     else:
-        proxy_pmf, proxy_indices = formulae.cpmf(theta, f, q, kappa_backward, companded)
+        proxy_q = q if q_backward is None else q_backward
+        proxy_kappa = kappa_forward if kappa_backward is None else kappa_backward
+        proxy_pmf, proxy_indices = formulae.cpmf(
+            theta, f, proxy_q, proxy_kappa, companded
+        )
 
-    proxy = formulae.q_d(f.level, q, proxy_pmf, proxy_indices)
+    proxy = formulae.q_d(f.level, proxy_q, proxy_pmf, proxy_indices)
     chosen = formulae.q_p_indices(pmf, indices)
 
     return chosen, proxy.to(theta.dtype), entropies
@@ -59,17 +65,18 @@ def cascaded_cdl_forward(
         q,
         q_format,
         torch.ones(()),
+        None,
         q_kappa_forward,
         q_kappa_backward,
         companded,
         q_num_quantized_params,
     )
     q_hat = q_format.level[q_indices]
-    proxied_q_hat = q_proxy + (q_hat - q_proxy).detach()
     theta_indices, grad_proxy, theta_entropies = cdl_forward(
         theta,
         theta_format,
-        proxied_q_hat * alpha,
+        q_hat * alpha.detach(),
+        q_proxy.to(alpha.dtype) * alpha,
         theta_kappa_forward,
         theta_kappa_backward,
         companded,

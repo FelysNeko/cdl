@@ -83,7 +83,6 @@ def ccdl_quant_bwd(
     q: torch.Tensor,
     q_kappa: float,
     q_width: int,
-    packed_scale: torch.Tensor,
     alpha: torch.Tensor,
     format_id: int,
     need_dq: bool,
@@ -99,7 +98,6 @@ def ccdl_quant_bwd(
         q,
         q_kappa,
         q_width,
-        packed_scale,
         alpha,
         fmt,
         need_dq,
@@ -117,7 +115,6 @@ def _ccdl_quant_bwd_fake(
     q,
     q_kappa,
     q_width,
-    packed_scale,
     alpha,
     format_id,
     need_dq,
@@ -179,9 +176,9 @@ class CcdlQuantFn(torch.autograd.Function):
             format_id,
             block_2d,
         )
-        # Only the u8 scale byte is kept for backward; the kernel rebuilds the
-        # block scale from it (no fp32 ``s`` tensor).
-        ctx.save_for_backward(theta, q, packed_scale, alpha)
+        # Backward rebuilds the proxy scale from q (CDL expectation of q under
+        # the backward kappa) times alpha; the sampled scale byte is not needed.
+        ctx.save_for_backward(theta, q, alpha)
         ctx.format_id = format_id
         ctx.kappas = (theta_kappa_bwd, q_kappa_bwd)
         ctx.widths = (theta_width_bwd, q_width_bwd)
@@ -191,7 +188,7 @@ class CcdlQuantFn(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, g_packed_theta, g_packed_scale, g_proxy):
-        theta, q, packed_scale, alpha = ctx.saved_tensors
+        theta, q, alpha = ctx.saved_tensors
         theta_kappa_bwd, q_kappa_bwd = ctx.kappas
         theta_width_bwd, q_width_bwd = ctx.widths
         need_dq = ctx.needs_input_grad[3]
@@ -204,7 +201,6 @@ class CcdlQuantFn(torch.autograd.Function):
             q,
             q_kappa_bwd,
             q_width_bwd,
-            packed_scale,
             alpha,
             ctx.format_id,
             need_dq,

@@ -108,6 +108,28 @@ def cdl_proxy_coeffs(
         ds     = g * ds_coeff
     """
 
+    dth_coeff, ds_coeff, _ = cdl_proxy_value_coeffs(
+        v, level_ptr, gap_ptr, kappa, N, WIDTH, ordinal
+    )
+    return dth_coeff, ds_coeff
+
+
+@triton.jit
+def cdl_proxy_value_coeffs(
+    v,
+    level_ptr,
+    gap_ptr,
+    kappa,
+    N: tl.constexpr,
+    WIDTH: tl.constexpr,
+    ordinal,
+):
+    """Like ``cdl_proxy_coeffs`` but also returns the proxy value.
+
+    Returns ``(dth_coeff, ds_coeff, p)`` where ``p = E[level | v]`` is the
+    unit-scale CDL proxy (``formulae.q_d`` with ``q = 1``).
+    """
+
     c, start, t_near, kgap = cdl_window(v, level_ptr, gap_ptr, N, WIDTH, ordinal)
     m = -kappa * (t_near - c) * (t_near - c)
 
@@ -130,4 +152,4 @@ def cdl_proxy_coeffs(
     p_lt = sl * inv_z
     dth_coeff = (sal * inv_z - p_lt * (sa * inv_z)) / kgap
     ds_coeff = p_lt - v * dth_coeff
-    return dth_coeff, ds_coeff
+    return dth_coeff, ds_coeff, p_lt

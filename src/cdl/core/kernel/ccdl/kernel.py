@@ -3,6 +3,7 @@ import triton.language as tl
 
 from cdl.core.kernel.primitives import (
     cdl_proxy_coeffs,
+    cdl_proxy_value_coeffs,
     cdl_sample,
 )
 
@@ -120,7 +121,6 @@ def _ccdl_fwd(
         "TW",
         "QN",
         "QW",
-        "SCALE_BIAS",
         "NEED_DQ",
         "NEED_DAL",
     ],
@@ -141,8 +141,6 @@ def _ccdl_bwd(
     qg_ptr,
     kq,
     q_ordinal,
-    ps_ptr,
-    PSS,
     al_ptr,
     dth_ptr,
     dq_ptr,
@@ -158,7 +156,6 @@ def _ccdl_bwd(
     QN: tl.constexpr,
     QW: tl.constexpr,
     BB: tl.constexpr,
-    SCALE_BIAS: tl.constexpr,
     NEED_DQ: tl.constexpr,
     NEED_DAL: tl.constexpr,
 ):
@@ -170,16 +167,17 @@ def _ccdl_bwd(
     offs_b = b0 + tl.arange(0, BB)
     bmask = offs_b < NB
 
-    # The block scale is rebuilt from the stored scale byte (PSS == 0 means one
-    # scale row is shared by every theta row).  Masked lanes use s = 1 so v
-    # stays finite; their q_hat is 0 so the zero gradient cannot poison the
+    # Backward proxy scale: s = q_proxy * alpha, where q_proxy is the CDL
+    # expectation of q (backward kappa), not the sampled q_hat (QS == 0 means
+    # one q row is shared by every theta row).  Masked lanes use s = 1 so v
+    # stays finite; their q_proxy is 0 so the zero gradient cannot poison the
     # d(alpha) partial with 0 * inf NaNs.
-    qi = tl.load(ps_ptr + r * PSS + offs_b, mask=bmask, other=0).to(tl.int32)
-    if SCALE_BIAS != 0:
-        qi = tl.maximum(qi - SCALE_BIAS, 0)
-    q_hat = tl.load(ql_ptr + qi, mask=bmask, other=0.0).to(tl.float32)
-    s = tl.where(bmask, q_hat * al, 1.0)
-    q_hat = tl.where(bmask, q_hat, 0.0)
+    qv = tl.load(q_ptr + r * QS + offs_b, mask=bmask, other=1.0).to(tl.float32)
+    dq_coeff, _, q_proxy = cdl_proxy_value_coeffs(
+        qv, ql_ptr, qg_ptr, kq, QN, QW, q_ordinal
+    )
+    s = tl.where(bmask, q_proxy * al, 1.0)
+    q_proxy = tl.where(bmask, q_proxy, 0.0)
 
     ar_t = tl.arange(0, TPB)
     idx = (offs_b[:, None] * TPB + ar_t[None, :]).to(tl.int32)
@@ -195,13 +193,11 @@ def _ccdl_bwd(
     ds = g * ds_coeff
 
     if NEED_DQ:
-        qv = tl.load(q_ptr + r * QS + offs_b, mask=bmask, other=0.0).to(tl.float32)
-        dq_coeff, _ = cdl_proxy_coeffs(qv, ql_ptr, qg_ptr, kq, QN, QW, q_ordinal)
         gq = al * tl.sum(tl.where(lmask, ds, 0.0), 1)
         tl.store(dq_ptr + r * NB + offs_b, gq * dq_coeff, mask=bmask)
 
     if NEED_DAL:
-        dal = tl.sum(tl.sum(ds * q_hat[:, None], 1), 0)
+        dal = tl.sum(tl.sum(ds * q_proxy[:, None], 1), 0)
         slot = (r * 17 + gb) & 255
         tl.atomic_add(part_ptr + slot, dal)
 
@@ -287,8 +283,6 @@ def _ccdl_bwd_2d(
     qg_ptr,
     kq,
     q_ordinal,
-    ps_ptr,
-    PSS,
     al_ptr,
     dth_ptr,
     dq_ptr,
@@ -302,7 +296,6 @@ def _ccdl_bwd_2d(
     TW: tl.constexpr,
     QN: tl.constexpr,
     QW: tl.constexpr,
-    SCALE_BIAS: tl.constexpr,
     NEED_DQ: tl.constexpr,
     NEED_DAL: tl.constexpr,
 ):
@@ -315,11 +308,12 @@ def _ccdl_bwd_2d(
 
     al = tl.load(al_ptr)
 
-    qi = tl.load(ps_ptr + m_idx * PSS + br * NB_C + bc).to(tl.int32)
-    if SCALE_BIAS != 0:
-        qi = tl.maximum(qi - SCALE_BIAS, 0)
-    q_hat = tl.load(ql_ptr + qi).to(tl.float32)
-    s = q_hat * al
+    # Backward proxy scale uses the CDL expectation of q, not the sampled q_hat.
+    qv = tl.load(q_ptr + m_idx * QS + br * NB_C + bc).to(tl.float32)
+    dq_coeff, _, q_proxy = cdl_proxy_value_coeffs(
+        qv, ql_ptr, qg_ptr, kq, QN, QW, q_ordinal
+    )
+    s = q_proxy * al
 
     row_offs = m_idx * H + br * TPB + tl.arange(0, TPB)
     col_offs = bc * TPB + tl.arange(0, TPB)
@@ -335,10 +329,8 @@ def _ccdl_bwd_2d(
     ds = g * ds_coeff
 
     if NEED_DQ:
-        qv = tl.load(q_ptr + m_idx * QS + br * NB_C + bc).to(tl.float32)
-        dq_coeff, _ = cdl_proxy_coeffs(qv, ql_ptr, qg_ptr, kq, QN, QW, q_ordinal)
         gq = al * tl.sum(ds)
         tl.store(dq_ptr + tid, gq * dq_coeff)
 
     if NEED_DAL:
-        tl.store(part_ptr + tid.to(tl.int64), tl.sum(ds * q_hat))
+        tl.store(part_ptr + tid.to(tl.int64), tl.sum(ds * q_proxy))
