@@ -721,7 +721,6 @@ def build_optimizer(
     MasterPairs,
 ]:
     quant_groups, quant_param_ids = controller.quant_param_groups(cfg)
-    quant_params = [p for group in quant_groups for p in group["params"]]
 
     master_pairs: MasterPairs = []
 
@@ -742,11 +741,10 @@ def build_optimizer(
     param_groups = [
         {"params": decay, "lr": cfg.learning_rate, "weight_decay": cfg.weight_decay},
         {"params": no_decay, "lr": cfg.learning_rate, "weight_decay": 0.0},
-        {
-            "params": [opt_param(p) for p in quant_params],
-            "lr": cfg.quant_adamw_lr,
-            "weight_decay": 0.0,
-        },
+        *[
+            {**group, "params": [opt_param(p) for p in group["params"]]}
+            for group in quant_groups
+        ],
     ]
     param_groups = [g for g in param_groups if g["params"]]
     if not param_groups:
