@@ -36,6 +36,48 @@ We report the batch size and compilation mode, which defaults to `reduce-overhea
 
 ---
 
+## MXFP4 Pre-training
+
+There was a bug that gave NVFP4 additional advantages, and its precision was too good to be credible for a small model. Therefore, we moved to MXFP4, an even more lossy format. We report the training loss, gradient norm, and test perplexity on SmolLM2-135M.
+
+- Consuming 2B tokens with a batch size of 262,144.
+- Running the backward pass in BF16 and the forward pass in software-emulated MXFP4, due to lab machine constraints.
+- Applying no fancy tricks such as the Hadamard transform or stochastic rounding.
+
+---
+
+![](loss.png)
+
+---
+
+![](grad.png)
+
+---
+
+![](perplexity.png)
+
+---
+
+## Conclusion
+
+If all the implementations are correct, Extended CDL for the activations and KV caches significantly improves training stability. Due to time constraints, STE-ECDL was not tested, so we do not draw conclusions on the significance of Extended CDL and Cascaded CDL versus the straight-through estimator for the weights, except that the two have similar performance.
+
+---
+
+## Recap: NVFP4 [Recipe](https://arxiv.org/abs/2509.25149) from NVIDIA
+
+![](recipe.png)
+
+---
+
+## Another Paper: [Quart II](https://arxiv.org/abs/2601.22813)
+
+A more complicated, state-of-the-art solution for NVFP4 pre-training.
+
+![](quartet-ii.png)
+
+---
+
 ## Next Move
 
 Let me first pass my final exams. 😀
