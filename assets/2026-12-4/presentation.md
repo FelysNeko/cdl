@@ -70,7 +70,7 @@ If all the implementations are correct, Extended CDL for the activations and KV 
 
 ---
 
-## Another Paper: [Quart II](https://arxiv.org/abs/2601.22813)
+## Another Paper: [Quartet II](https://arxiv.org/abs/2601.22813)
 
 A more complicated, state-of-the-art solution for NVFP4 pre-training.
 
