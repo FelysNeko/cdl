@@ -45,9 +45,21 @@ def _fp4_stochastic_round(v, seed, offset):
 
 
 @triton.jit
-def _fp4_scale(block_absmax, gmax_ptr, alpha_ptr, SCALE_IS_E8M0: tl.constexpr):
+def _fp4_scale(
+    block_absmax,
+    gmax_ptr,
+    alpha_ptr,
+    SCALE_IS_E8M0: tl.constexpr,
+    HAS_GLOBAL_SCALE: tl.constexpr = False,
+):
     if SCALE_IS_E8M0:
         return _e8m0_scale(block_absmax, 2)
+    if HAS_GLOBAL_SCALE:
+        g_scale = tl.load(alpha_ptr).to(tl.float32)
+        qv = tl.div_rn(block_absmax * 448.0, g_scale * (448.0 * 6.0))
+        q_byte = (ue4m3_triton_ordinal(qv, 126) + 1).to(tl.uint8)
+        q_hat = e4m3_byte_to_fp32(q_byte)
+        return q_byte, q_hat * g_scale
     qv = tl.div_rn(block_absmax * 448.0, tl.load(gmax_ptr).to(tl.float32))
     q_byte = (ue4m3_triton_ordinal(qv, 126) + 1).to(tl.uint8)
     q_hat = e4m3_byte_to_fp32(q_byte)
@@ -147,6 +159,7 @@ def _fp4_quant_kernel_impl(
     BB: tl.constexpr,
     SCALE_IS_E8M0: tl.constexpr,
     STOCHASTIC: tl.constexpr = False,
+    HAS_GLOBAL_SCALE: tl.constexpr = False,
 ):
     pid_r = tl.program_id(0)
     pid_b = tl.program_id(1)
@@ -161,7 +174,9 @@ def _fp4_quant_kernel_impl(
     raw = tl.load(x_ptr + offs, mask=mask, other=0.0).to(tl.float32)
 
     block_absmax = tl.max(tl.abs(raw), axis=2)
-    q_byte, s = _fp4_scale(block_absmax, gmax_ptr, alpha_ptr, SCALE_IS_E8M0)
+    q_byte, s = _fp4_scale(
+        block_absmax, gmax_ptr, alpha_ptr, SCALE_IS_E8M0, HAS_GLOBAL_SCALE
+    )
 
     tl.store(
         scale_ptr + rows[:, None].to(tl.int64) * NB + bs[None, :],
@@ -183,7 +198,14 @@ def _fp4_quant_kernel_impl(
 
 _fp4_quant_kernel = triton.autotune(
     configs=_quant_1d_configs(),
-    key=["ROWS_BUCKET", "NB_BUCKET", "TPB", "SCALE_IS_E8M0", "STOCHASTIC"],
+    key=[
+        "ROWS_BUCKET",
+        "NB_BUCKET",
+        "TPB",
+        "SCALE_IS_E8M0",
+        "STOCHASTIC",
+        "HAS_GLOBAL_SCALE",
+    ],
     cache_results=True,
 )(_fp4_quant_kernel_impl)
 
@@ -258,6 +280,7 @@ def _fp4_quant_kernel_2d(
     TPB: tl.constexpr,
     SCALE_IS_E8M0: tl.constexpr,
     STOCHASTIC: tl.constexpr = False,
+    HAS_GLOBAL_SCALE: tl.constexpr = False,
 ):
     tid = tl.program_id(0)
     br = (tid // NB_C).to(tl.int64)
@@ -270,7 +293,9 @@ def _fp4_quant_kernel_2d(
     ).to(tl.float32)
 
     block_absmax = tl.max(tl.abs(raw))
-    q_byte, s = _fp4_scale(block_absmax, gmax_ptr, alpha_ptr, SCALE_IS_E8M0)
+    q_byte, s = _fp4_scale(
+        block_absmax, gmax_ptr, alpha_ptr, SCALE_IS_E8M0, HAS_GLOBAL_SCALE
+    )
 
     tl.store(scale_ptr + tid, q_byte)
     v = tl.div_rn(raw, s)
@@ -355,6 +380,7 @@ def _launch_quant_2d(
     scale_is_e8m0: bool,
     emax: int,
     stochastic: bool,
+    has_global_scale: bool,
 ) -> None:
     grid = (nb_r * nb,)
     if is_fp4:
@@ -372,6 +398,7 @@ def _launch_quant_2d(
             TPB=group_size,
             SCALE_IS_E8M0=scale_is_e8m0,
             STOCHASTIC=stochastic,
+            HAS_GLOBAL_SCALE=has_global_scale,
             num_warps=4,
         )
     else:
@@ -408,6 +435,7 @@ def _launch_quant_1d(
     emax: int,
     stochastic: bool,
     block_chunk: int | None,
+    has_global_scale: bool,
 ) -> None:
     rows_bucket = 0 if rows <= 512 else (1 if rows <= 2048 else 2)
     nb_bucket = 0 if nb <= 1 else (1 if nb <= 4 else 2)
@@ -434,6 +462,7 @@ def _launch_quant_1d(
                 BB=bb,
                 SCALE_IS_E8M0=scale_is_e8m0,
                 STOCHASTIC=stochastic,
+                HAS_GLOBAL_SCALE=has_global_scale,
                 num_warps=4,
             )
         else:
@@ -476,6 +505,7 @@ def _launch_quant_1d(
             NB_BUCKET=nb_bucket,
             SCALE_IS_E8M0=scale_is_e8m0,
             STOCHASTIC=stochastic,
+            HAS_GLOBAL_SCALE=has_global_scale,
         )
     else:
         _fp8_quant_kernel[
@@ -506,6 +536,7 @@ def _quant(
     seed: torch.Tensor | None,
     block_2d: bool,
     block_chunk: int | None = None,
+    global_scale: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
     if x.ndim != 2:
         raise ValueError(f"expected a 2D tensor [rows, k], got shape {tuple(x.shape)}")
@@ -527,10 +558,21 @@ def _quant(
         packed = torch.empty((rows, pack_stride), dtype=packed_dtype, device=x.device)
         scale = torch.empty((rows, nb), dtype=torch.uint8, device=x.device)
 
+    has_global_scale = global_scale is not None
     if scale_is_e8m0:
+        assert not has_global_scale
         alpha = torch.ones(1, dtype=torch.float32, device=x.device) if is_fp4 else None
         global_absmax = x
         alpha_ptr = x
+    elif has_global_scale:
+        alpha = (
+            global_scale.detach()
+            .float()
+            .clamp_min(torch.finfo(torch.float32).tiny)
+            .reshape(1)
+        )
+        global_absmax = x
+        alpha_ptr = alpha
     else:
         global_absmax = _global_absmax(x)
         alpha = (global_absmax * (1.0 / (448.0 * 6.0))).reshape(1)
@@ -559,6 +601,7 @@ def _quant(
             scale_is_e8m0,
             emax,
             stochastic,
+            has_global_scale,
         )
     else:
         _launch_quant_1d(
@@ -578,6 +621,7 @@ def _quant(
             emax,
             stochastic,
             block_chunk,
+            has_global_scale,
         )
     return packed, scale, alpha
 
@@ -587,8 +631,11 @@ def nvfp4_quant(
     seed: torch.Tensor | None,
     block_2d: bool,
     block_chunk: int | None = None,
+    global_scale: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    packed, scale, alpha = _quant(x, 16, True, False, 2, seed, block_2d, block_chunk)
+    packed, scale, alpha = _quant(
+        x, 16, True, False, 2, seed, block_2d, block_chunk, global_scale
+    )
     assert alpha is not None
     return packed, scale, alpha
 

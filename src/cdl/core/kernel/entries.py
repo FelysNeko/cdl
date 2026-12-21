@@ -4,6 +4,7 @@ import torch
 
 from cdl.core.kernel.ccdl.autograd import ccdl_quant
 from cdl.core.kernel.ecdl.autograd import ecdl_quant
+from cdl.core.kernel.ecdl2.autograd import ecdl2_quant
 from cdl.core.kernel.formats.spec import FormatId
 
 
@@ -131,6 +132,38 @@ def mxfp8_ecdl_quant(
         kappa_backward,
         seed,
         FormatId.MXFP8,
+        "ocp",
+        block_2d,
+    )
+
+
+def nvfp4_ecdl2_quant(
+    values: torch.Tensor,
+    global_scale: torch.Tensor | None,
+    softness_factor: float,
+    block_2d: bool,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    scale_mode = "nvidia" if global_scale is None else "nvidia-given-global-scale"
+    return ecdl2_quant(
+        values,
+        global_scale,
+        softness_factor,
+        FormatId.NVFP4,
+        scale_mode,
+        block_2d,
+    )
+
+
+def mxfp4_ecdl2_quant(
+    values: torch.Tensor,
+    softness_factor: float,
+    block_2d: bool,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    return ecdl2_quant(
+        values,
+        None,
+        softness_factor,
+        FormatId.MXFP4,
         "ocp",
         block_2d,
     )
