@@ -21,11 +21,33 @@ def e2m1_single_zero_triton_ordinal(v, n):
 
 
 @triton.jit
+def e4m3_byte_to_fp32(b):
+    """Decode an IEEE/OCP E4M3FN byte (0..255, excluding NaN) to fp32."""
+    b_u32 = b.to(tl.uint32) & 0xFF
+    s = (b_u32 & 0x80) << 24
+    e = (b_u32 >> 3) & 0xF
+    m = b_u32 & 0x7
+    norm = tl.cast(s | ((e + 120) << 23) | (m << 20), tl.float32, bitcast=True)
+    sgn = tl.where((b_u32 & 0x80) != 0, -1.0, 1.0)
+    sub = (m.to(tl.float32) * (1.0 / 512.0)) * sgn
+    return tl.where(e == 0, sub, norm)
+
+
+@triton.jit
 def ue4m3_triton_ordinal(v, n):
-    u8 = tl.cast(
-        tl.minimum(tl.maximum(v, 2.0**-9), 448.0).to(tl.float32), tl.float8e4nv
+    # Software RTNE FP32 -> UE4M3FN so sm_86 works without tl.float8e4nv.
+    x = tl.minimum(tl.maximum(v, 2.0**-9), 448.0).to(tl.float32)
+    bits = tl.cast(x, tl.uint32, bitcast=True)
+    e32 = ((bits >> 23) & 0xFF).to(tl.int32)
+    m32 = (bits & 0x7FFFFF).to(tl.int32)
+    lsb = (m32 >> 20) & 1
+    rem = m32 & 0xFFFFF
+    inc = ((rem + 0x7FFFF + lsb) >= 0x100000).to(tl.int32)
+    norm_u8 = ((e32 - 120) << 3) + (m32 >> 20) + inc
+    sub_u8 = (tl.cast(x * 512.0 + 8388608.0, tl.uint32, bitcast=True) & 0xF).to(
+        tl.int32
     )
-    key = tl.cast(u8, tl.uint8, bitcast=True).to(tl.int32) - 1
+    key = tl.where(e32 < 121, sub_u8, norm_u8) - 1
     return tl.minimum(tl.maximum(key, 0), n - 1)
 
 

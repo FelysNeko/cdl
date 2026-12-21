@@ -4,6 +4,7 @@ import triton.language as tl
 
 from cdl.core.kernel.formats.ordinals import (
     e2m1_single_zero_triton_ordinal,
+    e4m3_byte_to_fp32,
     ue4m3_triton_ordinal,
 )
 
@@ -49,7 +50,7 @@ def _fp4_scale(block_absmax, gmax_ptr, alpha_ptr, SCALE_IS_E8M0: tl.constexpr):
         return _e8m0_scale(block_absmax, 2)
     qv = tl.div_rn(block_absmax * 448.0, tl.load(gmax_ptr).to(tl.float32))
     q_byte = (ue4m3_triton_ordinal(qv, 126) + 1).to(tl.uint8)
-    q_hat = tl.cast(q_byte, tl.float8e4nv, bitcast=True).to(tl.float32)
+    q_hat = e4m3_byte_to_fp32(q_byte)
     return q_byte, q_hat * tl.load(alpha_ptr).to(tl.float32)
 
 

@@ -70,7 +70,8 @@ logger = logging.getLogger(__name__)
 MODEL_DTYPE = torch.bfloat16
 KERNEL_VARIANTS = ("torch", "triton")
 BACKEND_VARIANTS = ("native", "nvfp4", "mxfp4", "mxfp8")
-LR_DECAY_VARIANTS = ("constant", "cosine")
+STE_FORMAT_VARIANTS = ("nvfp4", "mxfp4", "mxfp8")
+LR_DECAY_VARIANTS = ("constant", "cosine", "wsd")
 COMPILE_MODES = (
     "auto",
     "default",
@@ -181,6 +182,7 @@ class ModelConfig:
     skip_last_layers: int = 0
     kernel: str = "triton"
     backend: str = "nvfp4"
+    ste_format: str | None = None
     use_lora: bool = False
     freeze_base: bool = False
     train_head: bool = False
@@ -192,6 +194,8 @@ class ModelConfig:
             raise ValueError(f"unknown kernel {self.kernel!r}")
         if self.backend not in BACKEND_VARIANTS:
             raise ValueError(f"unknown backend {self.backend!r}")
+        if self.ste_format is not None and self.ste_format not in STE_FORMAT_VARIANTS:
+            raise ValueError(f"unknown ste_format {self.ste_format!r}")
         if self.activation not in QUANT_VARIANTS:
             raise ValueError(f"unknown activation variant {self.activation!r}")
         if self.weight not in QUANT_VARIANTS:
@@ -199,10 +203,19 @@ class ModelConfig:
         if self.kv not in QUANT_VARIANTS:
             raise ValueError(f"unknown kv variant {self.kv!r}")
 
-        uses_mx = self.backend.startswith("mxfp") or any(
-            v in QUANT_SPEC_MAP and QUANT_SPEC_MAP[v].block_size == 32
-            for v in (self.activation, self.weight, self.kv)
-        )
+        formats = infer_quant_formats(self)
+        if len(formats) > 1:
+            raise ValueError(
+                f"mixed quantization formats are not allowed: {sorted(formats)}"
+            )
+
+        uses_ste = any(v == "ste" for v in (self.activation, self.weight, self.kv))
+        if uses_ste and not formats and self.block_size != 16:
+            raise ValueError(
+                f"ste with backend={self.backend!r} and block_size={self.block_size} requires explicit ste_format (no nvfp4 fallback)"
+            )
+
+        uses_mx = any(fmt.startswith("mxfp") for fmt in formats)
         required_block = 32 if uses_mx else 16
         if self.block_size != required_block:
             raise ValueError(
@@ -278,6 +291,7 @@ class TrainingConfig:
     gradient_checkpointing: bool = False
     lr_decay: str = "cosine"
     min_lr_ratio: float = 0.1
+    decay_steps: int = 0
     save_every_iters: int = 500
     kl_distill: bool = False
 
@@ -292,10 +306,21 @@ class TrainingConfig:
             raise ValueError(f"learning_rate must be > 0, got {self.learning_rate}")
         if self.warmup_steps < 0:
             raise ValueError(f"warmup_steps must be >= 0, got {self.warmup_steps}")
+        if self.decay_steps < 0:
+            raise ValueError(f"decay_steps must be >= 0, got {self.decay_steps}")
         if self.lr_decay not in LR_DECAY_VARIANTS:
             raise ValueError(f"unknown lr_decay {self.lr_decay!r}")
         if not 0.0 <= self.min_lr_ratio <= 1.0:
             raise ValueError(f"min_lr_ratio must be in [0, 1], got {self.min_lr_ratio}")
+        if self.lr_decay == "wsd":
+            if self.decay_steps <= 0:
+                raise ValueError("wsd lr_decay requires decay_steps > 0")
+            if self.max_steps <= 0:
+                raise ValueError("wsd lr_decay requires max_steps > 0")
+            if self.warmup_steps + self.decay_steps > self.max_steps:
+                raise ValueError(
+                    f"warmup_steps ({self.warmup_steps}) + decay_steps ({self.decay_steps}) must be <= max_steps ({self.max_steps})"
+                )
 
 
 @dataclass
@@ -390,8 +415,29 @@ def resolve_settings(args: argparse.Namespace, fabric: L.Fabric) -> tuple[Path, 
     return output_dir, cfg
 
 
+def infer_quant_formats(cfg: ModelConfig) -> set[str]:
+    formats: set[str] = set()
+    if cfg.backend != "native":
+        formats.add(cfg.backend)
+    if cfg.ste_format is not None:
+        formats.add(cfg.ste_format)
+    for variant in (cfg.activation, cfg.weight, cfg.kv):
+        if variant in QUANT_SPEC_MAP:
+            formats.add(variant.split("_", 1)[0])
+    return formats
+
+
 def ste_simulation(cfg: ModelConfig) -> str:
-    return cfg.backend if cfg.backend.startswith("mxfp") else "nvfp4"
+    formats = infer_quant_formats(cfg)
+    if len(formats) > 1:
+        raise ValueError(f"ambiguous STE simulation format: {sorted(formats)}")
+    if len(formats) == 1:
+        return next(iter(formats))
+    if cfg.block_size == 16:
+        return "nvfp4"
+    raise ValueError(
+        f"cannot infer STE format for backend={cfg.backend!r}, block_size={cfg.block_size}; set ste_format explicitly"
+    )
 
 
 def build_input_quant(
@@ -581,6 +627,16 @@ class ModelController(QLinearMixin, CascadedCdlQuantMixin, ExtendedCdlQuantMixin
                 )
                 module.config._attn_implementation = KV_QUANT_ATTN_NAME
 
+        formats = infer_quant_formats(cfg)
+        if len(formats) == 1:
+            expected_fmt = next(iter(formats))
+            for m in self.modules():
+                if isinstance(m, SteQuant) and m.simulation is not None:
+                    if m.simulation != expected_fmt:
+                        raise RuntimeError(
+                            f"SteQuant simulation mismatch: expected {expected_fmt!r}, got {m.simulation!r}"
+                        )
+
     def quant_stats(self) -> dict[str, float]:
         return self.cascaded_cdl_quant_stats()
 
@@ -762,6 +818,18 @@ def build_optimizer(
             return cfg.min_lr_ratio + 0.5 * (1.0 - cfg.min_lr_ratio) * (
                 1.0 + math.cos(math.pi * progress)
             )
+        if (
+            cfg.lr_decay == "wsd"
+            and cfg.decay_steps > 0
+            and cfg.max_steps > cfg.warmup_steps
+        ):
+            decay_start = max(cfg.warmup_steps, cfg.max_steps - cfg.decay_steps)
+            if step < decay_start:
+                return 1.0
+            progress = min(
+                1.0, (step - decay_start) / max(cfg.max_steps - decay_start, 1)
+            )
+            return 1.0 - (1.0 - cfg.min_lr_ratio) * progress
         return 1.0
 
     lr_scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
@@ -1246,6 +1314,10 @@ def training_pipeline() -> None:
         )
         start_epoch = int(remainder.get("epoch", 0))
         start_step = int(remainder.get("global_step", 0))
+        # Sync param-group LRs to the active schedule at start_step so changing
+        # lr_decay/decay_steps on resume takes effect immediately without lag.
+        for group, base_lr in zip(optimizer.param_groups, lr_scheduler.base_lrs):
+            group["lr"] = base_lr * lr_scheduler.lr_lambdas[0](lr_scheduler.last_epoch)
         sync_master_from_model(master_pairs)
         if fabric.is_global_zero:
             logger.info(

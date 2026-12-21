@@ -2,17 +2,14 @@ import torch
 import triton
 import triton.language as tl
 
+from cdl.core.kernel.formats.ordinals import e4m3_byte_to_fp32
+
 
 @triton.jit
 def _e8m0_from_byte(sb):
     # Byte 0 is IEEE fp32 subnormal 2**-127 (tl.exp2(-127) flushes to 0 under FTZ).
     u = sb.to(tl.uint32)
     return tl.cast(tl.where(u == 0, 0x00400000, u << 23), tl.float32, bitcast=True)
-
-
-@triton.jit
-def _e4m3_from_byte(b):
-    return tl.cast(b.to(tl.uint8), tl.float8e4nv, bitcast=True).to(tl.float32)
 
 
 @triton.jit
@@ -44,7 +41,7 @@ def _fp4_dequant_kernel(
     val = _e2m1_from_nib(nib)
     srow = row // SCALE_ROW_DIV
     sb = tl.load(scale_ptr + srow * NB + offs // GROUP_SIZE, mask=kmask, other=0)
-    sc = _e8m0_from_byte(sb) if SCALE_IS_E8M0 else _e4m3_from_byte(sb)
+    sc = _e8m0_from_byte(sb) if SCALE_IS_E8M0 else e4m3_byte_to_fp32(sb)
     alpha = tl.load(alpha_ptr)
     tl.store(out_ptr + row * K + offs, (val * sc * alpha).to(tl.bfloat16), mask=kmask)
 
@@ -66,7 +63,7 @@ def _mxfp8_dequant_kernel(
     offs = kb * BLOCK_K + tl.arange(0, BLOCK_K)
     kmask = offs < K
     b = tl.load(packed_ptr + row * K + offs, mask=kmask, other=0)
-    val = _e4m3_from_byte(b)
+    val = e4m3_byte_to_fp32(b)
     srow = row // SCALE_ROW_DIV
     sb = tl.load(scale_ptr + srow * NB + offs // 32, mask=kmask, other=0)
     sc = _e8m0_from_byte(sb)
