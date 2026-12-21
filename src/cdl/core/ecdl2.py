@@ -26,14 +26,15 @@ def compute_nvidia_scale(
     theta_format: Format,
     block_scale_format: Format,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    a_b = theta.detach().float().abs().amax().clamp_min(torch.finfo(torch.float32).tiny)
+    absmax = (
+        theta.detach().float().abs().amax().clamp_min(torch.finfo(torch.float32).tiny)
+    )
     f_max = float(theta_format.level.amax() * block_scale_format.level.amax())
-    block_abs_max = get_block_absmax(theta, block_mask)
-    q = block_abs_max * block_scale_format.level.amax().float() / a_b
-    return block_scale_format.ordinal(q), a_b / f_max
+    block_absmax = get_block_absmax(theta, block_mask)
+    block_scale = block_absmax * block_scale_format.level.amax().float() / absmax
+    return block_scale_format.ordinal(block_scale), absmax / f_max
 
 
-@torch.no_grad()
 def compute_nvidia_scale_given_global_scale(
     theta: torch.Tensor,
     global_scale: torch.Tensor,
@@ -42,10 +43,16 @@ def compute_nvidia_scale_given_global_scale(
     block_scale_format: Format,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     f_max = float(theta_format.level.amax() * block_scale_format.level.amax())
-    a_b = global_scale.detach().float().clamp_min(torch.finfo(torch.float32).tiny)
-    block_abs_max = get_block_absmax(theta, block_mask)
-    q = block_abs_max * block_scale_format.level.amax().float() / (a_b * f_max)
-    return block_scale_format.ordinal(q), a_b
+    g_scale = global_scale.float().clamp_min(torch.finfo(torch.float32).tiny)
+    with torch.no_grad():
+        block_absmax = get_block_absmax(theta, block_mask)
+        block_scale = (
+            block_absmax
+            * block_scale_format.level.amax().float()
+            / (g_scale.detach() * f_max)
+        )
+        scale_idx = block_scale_format.ordinal(block_scale)
+    return scale_idx, g_scale
 
 
 @torch.no_grad()
@@ -63,7 +70,6 @@ def compute_ocp_scale(
     return byte.to(torch.uint8), ones
 
 
-@torch.no_grad()
 def compute_scale(
     theta: torch.Tensor,
     global_scale: torch.Tensor | None,
@@ -120,7 +126,8 @@ def extended_cdl_forward(
     )
     block_scale = block_scale_format.level[block_scale_indices.long()]
     scale = block_scale * global_scale
-    theta_indices = theta_format.ordinal(theta / scale)
+    with torch.no_grad():
+        theta_indices = theta_format.ordinal(theta / scale)
     pmf, indices = formulae.cpmf(
         theta,
         theta_format,
@@ -128,7 +135,7 @@ def extended_cdl_forward(
         softness_factor,
         companded,
     )
-    grad_proxy = formulae.q_d(theta_format.level, scale, pmf, indices)
+    grad_proxy = formulae.q_d(theta_format.level, scale, pmf, indices).to(theta.dtype)
 
     return theta_indices, block_scale_indices, grad_proxy, global_scale
 
