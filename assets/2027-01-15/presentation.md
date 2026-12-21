@@ -38,6 +38,12 @@ We want to outperform other backward proxies on the following two experiments:
 
 ---
 
+## Why Not 4-Bit Gradients?
+
+There is no widely verified 4-bit gradient recipe, and we do not need to incorporate it to show how good our new proxy is. Nonetheless, we will still test 4-bit gradients to show something else (see the next slide).
+
+---
+
 ## Sub-sections
 
 Additionally, we want to show that:
