@@ -62,6 +62,18 @@ from cdl.model.components.quant.ecdl.nvfp4 import (
     Nvfp4ExtendedCdlQuantForActivation,
     Nvfp4ExtendedCdlQuantForWeight,
 )
+from cdl.model.components.quant.ecdl2.ecdl2 import (
+    ExtendedCdl2QuantForActivation,
+    ExtendedCdl2QuantMixin,
+)
+from cdl.model.components.quant.ecdl2.mxfp4 import (
+    Mxfp4ExtendedCdl2QuantForActivation,
+    Mxfp4ExtendedCdl2QuantForWeight,
+)
+from cdl.model.components.quant.ecdl2.nvfp4 import (
+    Nvfp4ExtendedCdl2QuantForActivation,
+    Nvfp4ExtendedCdl2QuantForWeight,
+)
 from cdl.model.components.quant.identity.identity import IdentityQuant
 from cdl.model.components.quant.ste.ste import SteQuant
 
@@ -84,7 +96,7 @@ KV_QUANT_ATTN_NAME = "cdl_kv_quant_sdpa"
 
 @dataclass(frozen=True)
 class QuantVariantSpec:
-    family: Literal["ccdl", "ecdl"]
+    family: Literal["ccdl", "ecdl", "ecdl2"]
     block_size: int
     theta_format: type
     q_format: type | None
@@ -140,6 +152,22 @@ QUANT_SPEC_MAP: dict[str, QuantVariantSpec] = {
         None,
         Mxfp8ExtendedCdlQuantForActivation,
         Mxfp8ExtendedCdlQuantForWeight,
+    ),
+    "nvfp4_ecdl2": QuantVariantSpec(
+        "ecdl2",
+        16,
+        E2M1SingleZero,
+        None,
+        Nvfp4ExtendedCdl2QuantForActivation,
+        Nvfp4ExtendedCdl2QuantForWeight,
+    ),
+    "mxfp4_ecdl2": QuantVariantSpec(
+        "ecdl2",
+        32,
+        E2M1SingleZero,
+        None,
+        Mxfp4ExtendedCdl2QuantForActivation,
+        Mxfp4ExtendedCdl2QuantForWeight,
     ),
 }
 
@@ -232,9 +260,13 @@ class ModelConfig:
             ),
             ("kv", self.kv, self.kv_kappa_bwd, self.kv_q_kappa_bwd),
         ):
-            if k_bwd is not None and not variant.endswith(("_ccdl", "_ecdl")):
+            if k_bwd is not None and not variant.endswith(("_ccdl", "_ecdl", "_ecdl2")):
                 raise ValueError(
-                    f"{role}_kappa_bwd is only supported for *_ccdl or *_ecdl {role} variants, got {variant!r}"
+                    f"{role}_kappa_bwd is only supported for *_ccdl, *_ecdl, or *_ecdl2 {role} variants, got {variant!r}"
+                )
+            if variant.endswith("_ecdl2") and (k_bwd is None or k_bwd <= 0):
+                raise ValueError(
+                    f"{role}_kappa_bwd must be > 0 for *_ecdl2 {role} variants, got {k_bwd!r}"
                 )
             if qk_bwd is not None and not variant.endswith("_ccdl"):
                 raise ValueError(
@@ -465,6 +497,15 @@ def build_input_quant(
             q_kappa_backward=q_kappa_backward,
             kernel=cfg.kernel,
         )
+    if spec.family == "ecdl2":
+        assert kappa_backward is not None
+        return spec.act_cls(
+            input_shape,
+            block_dims,
+            dtype,
+            softness_factor=kappa_backward,
+            kernel=cfg.kernel,
+        )
     return spec.act_cls(
         input_shape,
         block_dims,
@@ -533,6 +574,15 @@ def build_weight_quant(cfg: ModelConfig, weight: torch.Tensor, dtype: torch.dtyp
             q_kappa_backward=cfg.weight_q_kappa_bwd,
             kernel=cfg.kernel,
         )
+    if spec.family == "ecdl2":
+        assert cfg.weight_kappa_bwd is not None
+        return spec.weight_cls(
+            weight,
+            block_dims,
+            dtype=dtype,
+            softness_factor=cfg.weight_kappa_bwd,
+            kernel=cfg.kernel,
+        )
     return spec.weight_cls(
         weight,
         block_dims,
@@ -543,7 +593,12 @@ def build_weight_quant(cfg: ModelConfig, weight: torch.Tensor, dtype: torch.dtyp
     )
 
 
-class ModelController(QLinearMixin, CascadedCdlQuantMixin, ExtendedCdlQuantMixin):
+class ModelController(
+    QLinearMixin,
+    CascadedCdlQuantMixin,
+    ExtendedCdlQuantMixin,
+    ExtendedCdl2QuantMixin,
+):
     def __init__(self, model: nn.Module):
         super().__init__()
         self.model = model
@@ -638,26 +693,53 @@ class ModelController(QLinearMixin, CascadedCdlQuantMixin, ExtendedCdlQuantMixin
                         )
 
     def quant_stats(self) -> dict[str, float]:
-        return self.cascaded_cdl_quant_stats()
+        out = self.cascaded_cdl_quant_stats()
+        for name, m in self.named_modules():
+            if (
+                isinstance(m, ExtendedCdl2QuantForActivation)
+                and m.global_scale is not None
+            ):
+                name = name.removeprefix("_orig_mod.")
+                out[f"{name}.global_scale"] = m.global_scale.detach().item()
+        return out
 
     def weight_quant_counts(self) -> int:
         return (
             self.cascaded_cdl_get_weight_quant_counts()
             + self.extended_cdl_get_weight_quant_counts()
+            + self.extended_cdl2_get_weight_quant_counts()
         )
 
     def activation_quant_counts(self) -> int:
         return (
             self.cascaded_cdl_get_activation_quant_counts()
             + self.extended_cdl_get_activation_quant_counts()
+            + self.extended_cdl2_get_activation_quant_counts()
         )
 
     def quant_param_groups(self, cfg: TrainingConfig) -> tuple[list[dict], set[int]]:
         cascaded_groups, cascaded_params = self.cascaded_cdl_get_param_groups(
             cfg.quant_adamw_lr, cfg.train_alpha
         )
+        groups = list(cascaded_groups)
         param_ids = {id(p) for p in cascaded_params}
-        return cascaded_groups, param_ids
+        ecdl2_params = [
+            m.log_global_scale
+            for m in self.modules()
+            if isinstance(m, ExtendedCdl2QuantForActivation)
+            and m.log_global_scale is not None
+            and m.log_global_scale.requires_grad
+        ]
+        if ecdl2_params:
+            groups.append(
+                {
+                    "params": ecdl2_params,
+                    "lr": cfg.quant_adamw_lr,
+                    "weight_decay": 0.0,
+                }
+            )
+            param_ids.update(id(p) for p in ecdl2_params)
+        return groups, param_ids
 
 
 def unwrap_controller(module: nn.Module) -> ModelController:
@@ -732,6 +814,7 @@ def init_activation_q(
     controller.q_linear_switch_backend("native", False)
     samples = [block.unsqueeze(0).to(device) for block in calib_blocks]
     controller.cascaded_cdl_init_act_q_pass(iter(samples))
+    controller.extended_cdl2_init_act_global_scale_pass(iter(samples))
     controller.q_linear_switch_backend(backend, low_precision_backward)
 
     for key, value in controller.quant_stats().items():
