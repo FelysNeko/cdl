@@ -845,6 +845,16 @@ def loader_num_batches(loader: DataLoader) -> int | None:
         return None
 
 
+def get_wsd_decay_start(cfg: TrainingConfig) -> int | None:
+    if (
+        cfg.lr_decay == "wsd"
+        and cfg.decay_steps > 0
+        and cfg.max_steps > cfg.warmup_steps
+    ):
+        return max(cfg.warmup_steps, cfg.max_steps - cfg.decay_steps)
+    return None
+
+
 def build_optimizer(
     controller: ModelController, model: nn.Module, cfg: TrainingConfig
 ) -> tuple[
@@ -884,6 +894,8 @@ def build_optimizer(
 
     optimizer = torch.optim.AdamW(param_groups, betas=tuple(cfg.betas))
 
+    decay_start = get_wsd_decay_start(cfg)
+
     def lr_lambda(step: int) -> float:
         if step < cfg.warmup_steps:
             return (step + 1) / cfg.warmup_steps
@@ -894,12 +906,7 @@ def build_optimizer(
             return cfg.min_lr_ratio + 0.5 * (1.0 - cfg.min_lr_ratio) * (
                 1.0 + math.cos(math.pi * progress)
             )
-        if (
-            cfg.lr_decay == "wsd"
-            and cfg.decay_steps > 0
-            and cfg.max_steps > cfg.warmup_steps
-        ):
-            decay_start = max(cfg.warmup_steps, cfg.max_steps - cfg.decay_steps)
+        if decay_start is not None:
             if step < decay_start:
                 return 1.0
             progress = min(
@@ -1183,6 +1190,7 @@ def run_training(
         )
 
     global_step = start_step
+    decay_start = get_wsd_decay_start(cfg.train)
     last_saved = -1
     epoch = start_epoch
     stopped_early = False
@@ -1263,6 +1271,18 @@ def run_training(
                     global_step,
                 )
                 last_saved = global_step
+
+            if decay_start is not None and global_step == decay_start:
+                save_ckpt(
+                    fabric,
+                    output_dir / f"step{global_step}_decay_start.ckpt",
+                    controller,
+                    optimizer,
+                    lr_scheduler,
+                    train_loader,
+                    epoch,
+                    global_step,
+                )
 
             if (
                 cfg.logging.eval_every_iters > 0
