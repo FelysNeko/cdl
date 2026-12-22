@@ -100,36 +100,28 @@ class Nvfp4ExtendedCdl2QuantForActivation(ExtendedCdl2QuantForActivation):
             scale_mode="nvidia-given-global-scale",
         )
         self.kernel = kernel
-        if kernel == "triton":
-            self.triton_block_2d = check_triton_block_dims(self.block_dims)
+        if kernel == "triton" and (
+            any(self.block_dims[:-1]) or not self.block_dims[-1]
+        ):
+            raise NotImplementedError(
+                f"activation triton kernel only supports 1D trailing block scaling, got block_dims={self.block_dims}"
+            )
 
     def eval_forward(self, x: torch.Tensor) -> QTensor:
         if self.kernel == "torch":
             return super().eval_forward(x)
 
         blocked_input, block_mask, orig_shape = self.group_tensor_into_blocks(x)
-        if self.triton_block_2d:
-            lead = blocked_input.shape[:-4]
-            nb_r, tpb, nb_c, _ = blocked_input.shape[-4:]
-            packed, scale, global_scale = nvfp4_quant(
-                blocked_input.reshape(-1, nb_c * tpb),
-                None,
-                True,
-                global_scale=self.global_scale,
-            )
-            packed_values = packed.reshape(*lead, nb_r, tpb, nb_c, 8)
-            packed_block_scale = scale.reshape(*lead, nb_r, 1, nb_c, 1)
-        else:
-            lead = blocked_input.shape[:-2]
-            nb, tpb = blocked_input.shape[-2:]
-            packed, scale, global_scale = nvfp4_quant(
-                blocked_input.reshape(-1, nb * tpb),
-                None,
-                False,
-                global_scale=self.global_scale,
-            )
-            packed_values = packed.reshape(*lead, nb, 8)
-            packed_block_scale = scale.reshape(*lead, nb, 1)
+        lead = blocked_input.shape[:-2]
+        nb, tpb = blocked_input.shape[-2:]
+        packed, scale, global_scale = nvfp4_quant(
+            blocked_input.reshape(-1, nb * tpb),
+            None,
+            False,
+            global_scale=self.global_scale,
+        )
+        packed_values = packed.reshape(*lead, nb, 8)
+        packed_block_scale = scale.reshape(*lead, nb, 1)
         return PackedNvfp4ExtendedCdl2Tensor(
             packed_values=packed_values,
             packed_block_scale=packed_block_scale,
@@ -150,7 +142,7 @@ class Nvfp4ExtendedCdl2QuantForActivation(ExtendedCdl2QuantForActivation):
             blocked_input,
             self.global_scale,
             self.softness_factor,
-            self.triton_block_2d,
+            False,
         )
         return PackedNvfp4ExtendedCdl2Tensor(
             packed_values=packed_values,

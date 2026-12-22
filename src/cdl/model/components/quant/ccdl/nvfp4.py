@@ -120,7 +120,10 @@ class Nvfp4CascadedCdlQuantForActivation(Nvfp4Init, CascadedCdlQuantForActivatio
         )
         self.kernel = kernel
         if kernel == "triton":
-            self.triton_block_2d = check_triton_block_dims(self.block_dims)
+            if any(self.block_dims[:-1]) or not self.block_dims[-1]:
+                raise NotImplementedError(
+                    f"activation triton kernel only supports 1D trailing block scaling, got block_dims={self.block_dims}"
+                )
             self.register_buffer(
                 "kernel_seed", torch.zeros((), dtype=torch.int64), persistent=False
             )
@@ -140,7 +143,7 @@ class Nvfp4CascadedCdlQuantForActivation(Nvfp4Init, CascadedCdlQuantForActivatio
             self.q_kappa_backward,
             self.alpha,
             self.kernel_seed,
-            self.triton_block_2d,
+            False,
         )
         return PackedNvfp4CascadedCdlTensor(
             packed_theta=packed_theta,

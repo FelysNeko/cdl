@@ -101,7 +101,10 @@ class Mxfp4ExtendedCdlQuantForActivation(ExtendedCdlQuantForActivation):
         )
         self.kernel = kernel
         if kernel == "triton":
-            self.triton_block_2d = check_triton_block_dims(self.block_dims)
+            if any(self.block_dims[:-1]) or not self.block_dims[-1]:
+                raise NotImplementedError(
+                    f"activation triton kernel only supports 1D trailing block scaling, got block_dims={self.block_dims}"
+                )
             self.register_buffer(
                 "kernel_seed", torch.zeros((), dtype=torch.int64), persistent=False
             )
@@ -111,20 +114,11 @@ class Mxfp4ExtendedCdlQuantForActivation(ExtendedCdlQuantForActivation):
             return super().eval_forward(x)
 
         theta, block_mask, orig_shape = self.group_tensor_into_blocks(x)
-        if self.triton_block_2d:
-            lead = theta.shape[:-4]
-            nb_r, tpb, nb_c, _ = theta.shape[-4:]
-            packed, scale, alpha = mxfp4_quant(
-                theta.reshape(-1, nb_c * tpb), None, True
-            )
-            packed_theta = packed.reshape(*lead, nb_r, tpb, nb_c, 16)
-            packed_scale = scale.reshape(*lead, nb_r, 1, nb_c, 1)
-        else:
-            lead = theta.shape[:-2]
-            nb, tpb = theta.shape[-2:]
-            packed, scale, alpha = mxfp4_quant(theta.reshape(-1, nb * tpb), None, False)
-            packed_theta = packed.reshape(*lead, nb, 16)
-            packed_scale = scale.reshape(*lead, nb, 1)
+        lead = theta.shape[:-2]
+        nb, tpb = theta.shape[-2:]
+        packed, scale, alpha = mxfp4_quant(theta.reshape(-1, nb * tpb), None, False)
+        packed_theta = packed.reshape(*lead, nb, 16)
+        packed_scale = scale.reshape(*lead, nb, 1)
         return PackedMxfp4ExtendedCdlTensor(
             packed_theta=packed_theta,
             packed_scale=packed_scale,
@@ -147,7 +141,7 @@ class Mxfp4ExtendedCdlQuantForActivation(ExtendedCdlQuantForActivation):
             self.kappa_forward,
             self.kappa_backward,
             self.kernel_seed,
-            self.triton_block_2d,
+            False,
         )
 
         return PackedMxfp4ExtendedCdlTensor(

@@ -686,11 +686,14 @@ class ModelController(
         if len(formats) == 1:
             expected_fmt = next(iter(formats))
             for m in self.modules():
-                if isinstance(m, SteQuant) and m.simulation is not None:
-                    if m.simulation != expected_fmt:
-                        raise RuntimeError(
-                            f"SteQuant simulation mismatch: expected {expected_fmt!r}, got {m.simulation!r}"
-                        )
+                if (
+                    isinstance(m, SteQuant)
+                    and m.simulation is not None
+                    and m.simulation != expected_fmt
+                ):
+                    raise RuntimeError(
+                        f"SteQuant simulation mismatch: expected {expected_fmt!r}, got {m.simulation!r}"
+                    )
 
     def quant_stats(self) -> dict[str, float]:
         out = self.cascaded_cdl_quant_stats()
