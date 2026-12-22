@@ -37,7 +37,9 @@ class CascadedCdlTensor(QTensor):
         theta = self.theta_format.level[self.theta_indices.long()]
         q = self.q_format.level[self.q_indices.long()]
         alpha = self.alpha.to(theta.dtype)
-        return ungroup_blocks(theta * q * alpha, self.block_mask, self.orig_shape)
+        return ungroup_blocks(theta * q * alpha, self.block_mask, self.orig_shape).to(
+            self.raw.dtype
+        )
 
     def proxy(self) -> torch.Tensor | None:
         if self.grad_proxy is None:

@@ -41,7 +41,6 @@ class PackedNvfp4ExtendedCdlTensor(QTensor):
     grad_proxy: torch.Tensor | None
     block_mask: Sequence[bool]
     orig_shape: Sequence[int]
-    dtype: torch.dtype
     x: torch.Tensor
 
     @property
@@ -58,7 +57,7 @@ class PackedNvfp4ExtendedCdlTensor(QTensor):
         ).reshape(*lead, -1)
         if tuple(out.shape) != tuple(self.orig_shape):
             out = out[tuple(slice(None, d) for d in self.orig_shape)]
-        return out.to(self.dtype)
+        return out.to(self.x.dtype)
 
     def nvfp4(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         assert self.packed_theta.shape[-1] == 8
@@ -84,7 +83,6 @@ class Nvfp4ExtendedCdlQuantForActivation(ExtendedCdlQuantForActivation):
         self,
         input_shape: Sequence[int],
         block_dims: Sequence[bool],
-        dtype: torch.dtype,
         kappa_forward: float,
         kappa_backward: float | None = None,
         kernel: Literal["torch", "triton"] = "torch",
@@ -92,8 +90,8 @@ class Nvfp4ExtendedCdlQuantForActivation(ExtendedCdlQuantForActivation):
         super().__init__(
             input_shape,
             block_dims,
-            E2M1SingleZero(dtype),
-            UE4M3ExcludeZero(dtype),
+            E2M1SingleZero(),
+            UE4M3ExcludeZero(),
             16,
             kappa_forward,
             kappa_backward,
@@ -126,7 +124,6 @@ class Nvfp4ExtendedCdlQuantForActivation(ExtendedCdlQuantForActivation):
             grad_proxy=None,
             block_mask=block_mask,
             orig_shape=orig_shape,
-            dtype=self.theta_format.level.dtype,
             x=x,
         )
 
@@ -151,7 +148,6 @@ class Nvfp4ExtendedCdlQuantForActivation(ExtendedCdlQuantForActivation):
             grad_proxy=grad_proxy,
             block_mask=block_mask,
             orig_shape=orig_shape,
-            dtype=self.theta_format.level.dtype,
             x=x,
         )
 
@@ -163,7 +159,6 @@ class Nvfp4ExtendedCdlQuantForWeight(ExtendedCdlQuantForWeight):
         self,
         weight: torch.Tensor,
         block_dims: Sequence[bool],
-        dtype: torch.dtype,
         kappa_forward: float,
         kappa_backward: float | None = None,
         kernel: Literal["torch", "triton"] = "torch",
@@ -171,8 +166,8 @@ class Nvfp4ExtendedCdlQuantForWeight(ExtendedCdlQuantForWeight):
         super().__init__(
             weight,
             block_dims,
-            E2M1SingleZero(dtype),
-            UE4M3ExcludeZero(dtype),
+            E2M1SingleZero(),
+            UE4M3ExcludeZero(),
             16,
             kappa_forward,
             kappa_backward,
@@ -212,7 +207,6 @@ class Nvfp4ExtendedCdlQuantForWeight(ExtendedCdlQuantForWeight):
             grad_proxy=None,
             block_mask=block_mask,
             orig_shape=orig_shape,
-            dtype=self.theta_format.level.dtype,
             x=x,
         )
 
@@ -237,6 +231,5 @@ class Nvfp4ExtendedCdlQuantForWeight(ExtendedCdlQuantForWeight):
             grad_proxy=grad_proxy,
             block_mask=block_mask,
             orig_shape=orig_shape,
-            dtype=self.theta_format.level.dtype,
             x=x,
         )

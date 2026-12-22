@@ -42,7 +42,6 @@ class PackedNvfp4CascadedCdlTensor(QTensor):
     grad_proxy: torch.Tensor | None
     block_mask: Sequence[bool]
     orig_shape: Sequence[int]
-    dtype: torch.dtype
     x: torch.Tensor
 
     @property
@@ -64,7 +63,7 @@ class PackedNvfp4CascadedCdlTensor(QTensor):
         ).reshape(*lead, -1)
         if tuple(out.shape) != tuple(self.orig_shape):
             out = out[tuple(slice(None, d) for d in self.orig_shape)]
-        return out.to(self.dtype)
+        return out.to(self.x.dtype)
 
     def nvfp4(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         assert self.packed_theta.shape[-1] == 8
@@ -102,7 +101,6 @@ class Nvfp4CascadedCdlQuantForActivation(Nvfp4Init, CascadedCdlQuantForActivatio
         self,
         input_shape: Sequence[int],
         block_dims: Sequence[bool],
-        dtype: torch.dtype,
         kappa_forward: float,
         theta_kappa_backward: float | None = None,
         q_kappa_backward: float | None = None,
@@ -111,8 +109,8 @@ class Nvfp4CascadedCdlQuantForActivation(Nvfp4Init, CascadedCdlQuantForActivatio
         super().__init__(
             input_shape,
             block_dims,
-            E2M1SingleZero(dtype),
-            UE4M3ExcludeZero(dtype),
+            E2M1SingleZero(),
+            UE4M3ExcludeZero(),
             16,
             kappa_forward,
             theta_kappa_backward,
@@ -152,7 +150,6 @@ class Nvfp4CascadedCdlQuantForActivation(Nvfp4Init, CascadedCdlQuantForActivatio
             grad_proxy=grad_proxy,
             block_mask=block_mask,
             orig_shape=orig_shape,
-            dtype=self.theta_format.level.dtype,
             x=x,
         )
 
@@ -164,7 +161,6 @@ class Nvfp4CascadedCdlQuantForWeight(Nvfp4Init, CascadedCdlQuantForWeight):
         self,
         weight: torch.Tensor,
         block_dims: Sequence[bool],
-        dtype: torch.dtype,
         kappa_forward: float,
         theta_kappa_backward: float | None = None,
         q_kappa_backward: float | None = None,
@@ -173,8 +169,8 @@ class Nvfp4CascadedCdlQuantForWeight(Nvfp4Init, CascadedCdlQuantForWeight):
         super().__init__(
             weight,
             block_dims,
-            E2M1SingleZero(dtype),
-            UE4M3ExcludeZero(dtype),
+            E2M1SingleZero(),
+            UE4M3ExcludeZero(),
             16,
             kappa_forward,
             theta_kappa_backward,
@@ -211,6 +207,5 @@ class Nvfp4CascadedCdlQuantForWeight(Nvfp4Init, CascadedCdlQuantForWeight):
             grad_proxy=grad_proxy,
             block_mask=block_mask,
             orig_shape=orig_shape,
-            dtype=self.theta_format.level.dtype,
             x=x,
         )

@@ -42,7 +42,6 @@ class PackedMxfp4CascadedCdlTensor(QTensor):
     grad_proxy: torch.Tensor | None
     block_mask: Sequence[bool]
     orig_shape: Sequence[int]
-    dtype: torch.dtype
     raw: torch.Tensor
 
     @property
@@ -64,7 +63,7 @@ class PackedMxfp4CascadedCdlTensor(QTensor):
         ).reshape(*lead, -1)
         if tuple(out.shape) != tuple(self.orig_shape):
             out = out[tuple(slice(None, d) for d in self.orig_shape)]
-        return out.to(self.dtype)
+        return out.to(self.raw.dtype)
 
     def mxfp4(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         assert self.packed_theta.shape[-1] == 16
@@ -101,7 +100,6 @@ class Mxfp4CascadedCdlQuantForActivation(Mxfp4Init, CascadedCdlQuantForActivatio
         self,
         input_shape: Sequence[int],
         block_dims: Sequence[bool],
-        dtype: torch.dtype,
         kappa_forward: float,
         theta_kappa_backward: float | None = None,
         q_kappa_backward: float | None = None,
@@ -110,8 +108,8 @@ class Mxfp4CascadedCdlQuantForActivation(Mxfp4Init, CascadedCdlQuantForActivatio
         super().__init__(
             input_shape,
             block_dims,
-            E2M1SingleZero(dtype),
-            E8M0(dtype),
+            E2M1SingleZero(),
+            E8M0(),
             32,
             kappa_forward,
             theta_kappa_backward,
@@ -151,7 +149,6 @@ class Mxfp4CascadedCdlQuantForActivation(Mxfp4Init, CascadedCdlQuantForActivatio
             grad_proxy=grad_proxy,
             block_mask=block_mask,
             orig_shape=orig_shape,
-            dtype=self.theta_format.level.dtype,
             raw=x,
         )
 
@@ -163,7 +160,6 @@ class Mxfp4CascadedCdlQuantForWeight(Mxfp4Init, CascadedCdlQuantForWeight):
         self,
         weight: torch.Tensor,
         block_dims: Sequence[bool],
-        dtype: torch.dtype,
         kappa_forward: float,
         theta_kappa_backward: float | None = None,
         q_kappa_backward: float | None = None,
@@ -172,8 +168,8 @@ class Mxfp4CascadedCdlQuantForWeight(Mxfp4Init, CascadedCdlQuantForWeight):
         super().__init__(
             weight,
             block_dims,
-            E2M1SingleZero(dtype),
-            E8M0(dtype),
+            E2M1SingleZero(),
+            E8M0(),
             32,
             kappa_forward,
             theta_kappa_backward,
@@ -210,6 +206,5 @@ class Mxfp4CascadedCdlQuantForWeight(Mxfp4Init, CascadedCdlQuantForWeight):
             grad_proxy=grad_proxy,
             block_mask=block_mask,
             orig_shape=orig_shape,
-            dtype=self.theta_format.level.dtype,
             raw=x,
         )

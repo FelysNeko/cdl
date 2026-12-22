@@ -37,7 +37,7 @@ def compute_nvidia_scale(
         denom = g_scale.detach() * f_max
     with torch.no_grad():
         block_absmax = get_block_absmax(theta, block_mask)
-        block_scale = block_absmax * block_scale_format.level.amax().float() / denom
+        block_scale = block_absmax * block_scale_format.level.amax() / denom
         scale_idx = block_scale_format.ordinal(block_scale)
     return scale_idx, g_scale
 
@@ -111,7 +111,7 @@ def extended_cdl_forward(
         block_scale_format,
         mode,
     )
-    block_scale = block_scale_format.level[block_scale_indices.long()].float()
+    block_scale = block_scale_format.level[block_scale_indices.long()]
     scale = block_scale * global_scale
     with torch.no_grad():
         theta_indices = theta_format.ordinal(theta / scale)
@@ -144,7 +144,7 @@ def extended_nearest_round(
         block_scale_format,
         mode,
     )
-    block_scale = block_scale_format.level[block_scale_indices.long()].float()
+    block_scale = block_scale_format.level[block_scale_indices.long()]
     scale = block_scale * global_scale
     theta_indices = theta_format.ordinal(theta / scale)
     return theta_indices, block_scale_indices, global_scale

@@ -38,7 +38,6 @@ class PackedMxfp8ExtendedCdlTensor(QTensor):
     grad_proxy: torch.Tensor | None
     block_mask: Sequence[bool]
     orig_shape: Sequence[int]
-    dtype: torch.dtype
     x: torch.Tensor
 
     @property
@@ -55,7 +54,7 @@ class PackedMxfp8ExtendedCdlTensor(QTensor):
         ).reshape(*lead, -1)
         if tuple(out.shape) != tuple(self.orig_shape):
             out = out[tuple(slice(None, d) for d in self.orig_shape)]
-        return out.to(self.dtype)
+        return out.to(self.x.dtype)
 
     def mxfp8(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         assert self.packed_theta.shape[-1] == 32
@@ -81,7 +80,6 @@ class Mxfp8ExtendedCdlQuantForActivation(ExtendedCdlQuantForActivation):
         self,
         input_shape: Sequence[int],
         block_dims: Sequence[bool],
-        dtype: torch.dtype,
         kappa_forward: float,
         kappa_backward: float | None = None,
         kernel: Literal["torch", "triton"] = "torch",
@@ -89,8 +87,8 @@ class Mxfp8ExtendedCdlQuantForActivation(ExtendedCdlQuantForActivation):
         super().__init__(
             input_shape,
             block_dims,
-            E4M3(dtype),
-            E8M0(dtype),
+            E4M3(),
+            E8M0(),
             32,
             kappa_forward,
             kappa_backward,
@@ -123,7 +121,6 @@ class Mxfp8ExtendedCdlQuantForActivation(ExtendedCdlQuantForActivation):
             grad_proxy=None,
             block_mask=block_mask,
             orig_shape=orig_shape,
-            dtype=self.theta_format.level.dtype,
             x=x,
         )
 
@@ -147,7 +144,6 @@ class Mxfp8ExtendedCdlQuantForActivation(ExtendedCdlQuantForActivation):
             grad_proxy=grad_proxy,
             block_mask=block_mask,
             orig_shape=orig_shape,
-            dtype=self.theta_format.level.dtype,
             x=x,
         )
 
@@ -159,7 +155,6 @@ class Mxfp8ExtendedCdlQuantForWeight(ExtendedCdlQuantForWeight):
         self,
         weight: torch.Tensor,
         block_dims: Sequence[bool],
-        dtype: torch.dtype,
         kappa_forward: float,
         kappa_backward: float | None = None,
         kernel: Literal["torch", "triton"] = "torch",
@@ -167,8 +162,8 @@ class Mxfp8ExtendedCdlQuantForWeight(ExtendedCdlQuantForWeight):
         super().__init__(
             weight,
             block_dims,
-            E4M3(dtype),
-            E8M0(dtype),
+            E4M3(),
+            E8M0(),
             32,
             kappa_forward,
             kappa_backward,
@@ -204,7 +199,6 @@ class Mxfp8ExtendedCdlQuantForWeight(ExtendedCdlQuantForWeight):
             grad_proxy=None,
             block_mask=block_mask,
             orig_shape=orig_shape,
-            dtype=self.theta_format.level.dtype,
             x=x,
         )
 
@@ -228,6 +222,5 @@ class Mxfp8ExtendedCdlQuantForWeight(ExtendedCdlQuantForWeight):
             grad_proxy=grad_proxy,
             block_mask=block_mask,
             orig_shape=orig_shape,
-            dtype=self.theta_format.level.dtype,
             x=x,
         )

@@ -43,7 +43,6 @@ class PackedNvfp4ExtendedCdl2Tensor(QTensor):
     grad_proxy: torch.Tensor | None
     block_mask: Sequence[bool]
     orig_shape: Sequence[int]
-    dtype: torch.dtype
     input_tensor: torch.Tensor
 
     @property
@@ -60,7 +59,7 @@ class PackedNvfp4ExtendedCdl2Tensor(QTensor):
         ).reshape(*lead, -1)
         if tuple(out.shape) != tuple(self.orig_shape):
             out = out[tuple(slice(None, d) for d in self.orig_shape)]
-        return out.to(self.dtype)
+        return out.to(self.input_tensor.dtype)
 
     def nvfp4(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         assert self.packed_values.shape[-1] == 8
@@ -86,15 +85,14 @@ class Nvfp4ExtendedCdl2QuantForActivation(ExtendedCdl2QuantForActivation):
         self,
         input_shape: Sequence[int],
         block_dims: Sequence[bool],
-        dtype: torch.dtype,
         softness_factor: float,
         kernel: Literal["torch", "triton"] = "torch",
     ) -> None:
         super().__init__(
             input_shape,
             block_dims,
-            E2M1SingleZero(dtype),
-            UE4M3ExcludeZero(dtype),
+            E2M1SingleZero(),
+            UE4M3ExcludeZero(),
             16,
             softness_factor,
             scale_mode="nvidia-given-global-scale",
@@ -129,7 +127,6 @@ class Nvfp4ExtendedCdl2QuantForActivation(ExtendedCdl2QuantForActivation):
             grad_proxy=None,
             block_mask=block_mask,
             orig_shape=orig_shape,
-            dtype=self.value_format.level.dtype,
             input_tensor=x,
         )
 
@@ -151,7 +148,6 @@ class Nvfp4ExtendedCdl2QuantForActivation(ExtendedCdl2QuantForActivation):
             grad_proxy=grad_proxy,
             block_mask=block_mask,
             orig_shape=orig_shape,
-            dtype=self.value_format.level.dtype,
             input_tensor=x,
         )
 
@@ -163,15 +159,14 @@ class Nvfp4ExtendedCdl2QuantForWeight(ExtendedCdl2QuantForWeight):
         self,
         weight: torch.Tensor,
         block_dims: Sequence[bool],
-        dtype: torch.dtype,
         softness_factor: float,
         kernel: Literal["torch", "triton"] = "torch",
     ) -> None:
         super().__init__(
             weight,
             block_dims,
-            E2M1SingleZero(dtype),
-            UE4M3ExcludeZero(dtype),
+            E2M1SingleZero(),
+            UE4M3ExcludeZero(),
             16,
             softness_factor,
             scale_mode="nvidia",
@@ -208,7 +203,6 @@ class Nvfp4ExtendedCdl2QuantForWeight(ExtendedCdl2QuantForWeight):
             grad_proxy=None,
             block_mask=block_mask,
             orig_shape=orig_shape,
-            dtype=self.value_format.level.dtype,
             input_tensor=x,
         )
 
@@ -230,6 +224,5 @@ class Nvfp4ExtendedCdl2QuantForWeight(ExtendedCdl2QuantForWeight):
             grad_proxy=grad_proxy,
             block_mask=block_mask,
             orig_shape=orig_shape,
-            dtype=self.value_format.level.dtype,
             input_tensor=x,
         )

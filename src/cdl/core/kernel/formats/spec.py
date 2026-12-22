@@ -57,8 +57,8 @@ def _theta_emax(theta_level: torch.Tensor) -> int:
 
 def _build(fmt_id: FormatId, device: torch.device) -> FormatSpec:
     if fmt_id is FormatId.NVFP4:
-        theta_level, theta_gap = e2m1_single_zero_tables(torch.float32, device)
-        q_level, q_gap = ue4m3_exclude_zero_tables(torch.float32, device)
+        theta_level, theta_gap = e2m1_single_zero_tables(device)
+        q_level, q_gap = ue4m3_exclude_zero_tables(device)
         return FormatSpec(
             "nvfp4",
             theta_level.numel(),
@@ -75,8 +75,8 @@ def _build(fmt_id: FormatId, device: torch.device) -> FormatSpec:
             1,
         )
     if fmt_id is FormatId.MXFP4:
-        theta_level, theta_gap = e2m1_single_zero_tables(torch.float32, device)
-        q_level, q_gap = e8m0_tables(torch.float32, device)
+        theta_level, theta_gap = e2m1_single_zero_tables(device)
+        q_level, q_gap = e8m0_tables(device)
         return FormatSpec(
             "mxfp4",
             theta_level.numel(),
@@ -93,8 +93,8 @@ def _build(fmt_id: FormatId, device: torch.device) -> FormatSpec:
             0,
         )
     if fmt_id is FormatId.MXFP8:
-        theta_level, theta_gap = e4m3_tables(torch.float32, device)
-        q_level, q_gap = e8m0_tables(torch.float32, device)
+        theta_level, theta_gap = e4m3_tables(device)
+        q_level, q_gap = e8m0_tables(device)
         return FormatSpec(
             "mxfp8",
             theta_level.numel(),

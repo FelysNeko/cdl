@@ -5,8 +5,8 @@ from cdl.core.tables import e4m3_tables, e8m0_tables, ue4m3_exclude_zero_tables
 
 
 class E4M3(Format):
-    def __init__(self, dtype: torch.dtype) -> None:
-        level, _ = e4m3_tables(dtype)
+    def __init__(self) -> None:
+        level, _ = e4m3_tables()
         super().__init__(level)
 
     def ordinal(self, v: torch.Tensor) -> torch.Tensor:
@@ -19,8 +19,8 @@ class E4M3(Format):
 
 
 class UE4M3ExcludeZero(Format):
-    def __init__(self, dtype: torch.dtype) -> None:
-        level, _ = ue4m3_exclude_zero_tables(dtype)
+    def __init__(self) -> None:
+        level, _ = ue4m3_exclude_zero_tables()
         super().__init__(level)
 
     def ordinal(self, v: torch.Tensor) -> torch.Tensor:
@@ -32,8 +32,8 @@ class UE4M3ExcludeZero(Format):
 
 
 class E8M0(Format):
-    def __init__(self, dtype: torch.dtype) -> None:
-        level, _ = e8m0_tables(dtype)
+    def __init__(self) -> None:
+        level, _ = e8m0_tables()
         super().__init__(level)
 
     def ordinal(self, v: torch.Tensor) -> torch.Tensor:

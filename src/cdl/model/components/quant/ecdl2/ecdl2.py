@@ -38,7 +38,7 @@ class ExtendedCdl2Tensor(QTensor):
         global_scale = self.global_scale.to(values.dtype)
         return ungroup_blocks(
             values * block_scale * global_scale, self.block_mask, self.orig_shape
-        )
+        ).to(self.input_tensor.dtype)
 
     def proxy(self) -> torch.Tensor | None:
         if self.grad_proxy is None:

@@ -479,7 +479,6 @@ def build_input_quant(
     kappa_backward: float | None,
     q_kappa_backward: float | None,
     cfg: ModelConfig,
-    dtype: torch.dtype,
 ) -> Quant:
     if variant == "none":
         return IdentityQuant()
@@ -491,7 +490,6 @@ def build_input_quant(
         return spec.act_cls(
             tuple(input_shape),
             block_dims,
-            dtype,
             kappa_forward=kappa_forward,
             theta_kappa_backward=kappa_backward,
             q_kappa_backward=q_kappa_backward,
@@ -502,14 +500,12 @@ def build_input_quant(
         return spec.act_cls(
             input_shape,
             block_dims,
-            dtype,
             softness_factor=kappa_backward,
             kernel=cfg.kernel,
         )
     return spec.act_cls(
         input_shape,
         block_dims,
-        dtype,
         kappa_forward=kappa_forward,
         kappa_backward=kappa_backward,
         kernel=cfg.kernel,
@@ -555,7 +551,7 @@ def kv_quant_sdpa_attention_forward(
     )
 
 
-def build_weight_quant(cfg: ModelConfig, weight: torch.Tensor, dtype: torch.dtype):
+def build_weight_quant(cfg: ModelConfig, weight: torch.Tensor):
     if cfg.weight == "none":
         return IdentityQuant()
     if cfg.weight == "ste":
@@ -568,7 +564,6 @@ def build_weight_quant(cfg: ModelConfig, weight: torch.Tensor, dtype: torch.dtyp
         return spec.weight_cls(
             weight,
             block_dims,
-            dtype=dtype,
             kappa_forward=cfg.weight_kappa,
             theta_kappa_backward=cfg.weight_kappa_bwd,
             q_kappa_backward=cfg.weight_q_kappa_bwd,
@@ -579,14 +574,12 @@ def build_weight_quant(cfg: ModelConfig, weight: torch.Tensor, dtype: torch.dtyp
         return spec.weight_cls(
             weight,
             block_dims,
-            dtype=dtype,
             softness_factor=cfg.weight_kappa_bwd,
             kernel=cfg.kernel,
         )
     return spec.weight_cls(
         weight,
         block_dims,
-        dtype=dtype,
         kappa_forward=cfg.weight_kappa,
         kappa_backward=cfg.weight_kappa_bwd,
         kernel=cfg.kernel,
@@ -620,7 +613,7 @@ class ModelController(
         return self.model(*args, **kwargs)
 
     @torch.no_grad()
-    def apply_quant(self, cfg: ModelConfig, dtype: torch.dtype = MODEL_DTYPE) -> None:
+    def apply_quant(self, cfg: ModelConfig) -> None:
         skip_modules: set[int] = set()
         if cfg.skip_last_layers > 0:
             layers = self.model.model.layers
@@ -646,10 +639,9 @@ class ModelController(
                     cfg.activation_kappa_bwd,
                     cfg.activation_q_kappa_bwd,
                     cfg,
-                    dtype,
                 )
             )
-            qlinear.set_weight_quant(build_weight_quant(cfg, qlinear.weight, dtype))
+            qlinear.set_weight_quant(build_weight_quant(cfg, qlinear.weight))
             setattr(parent, leaf, qlinear)
 
         if cfg.kv != "none":
@@ -669,7 +661,6 @@ class ModelController(
                     cfg.kv_kappa_bwd,
                     cfg.kv_q_kappa_bwd,
                     cfg,
-                    dtype,
                 )
                 module.v_quant = build_input_quant(
                     cfg.kv,
@@ -678,7 +669,6 @@ class ModelController(
                     cfg.kv_kappa_bwd,
                     cfg.kv_q_kappa_bwd,
                     cfg,
-                    dtype,
                 )
                 module.config._attn_implementation = KV_QUANT_ATTN_NAME
 

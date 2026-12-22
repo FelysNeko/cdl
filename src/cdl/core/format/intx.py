@@ -4,11 +4,11 @@ from cdl.api.format import Format
 
 
 class IntX(Format):
-    def __init__(self, signed: bool, bits: int, dtype: torch.dtype) -> None:
+    def __init__(self, signed: bool, bits: int) -> None:
         start = 0
         if signed:
             start = -(2 ** (bits - 1))
-        level = torch.arange(start, start + 2**bits, dtype=dtype)
+        level = torch.arange(start, start + 2**bits, dtype=torch.float32)
         super().__init__(level)
         self.start = start
 
