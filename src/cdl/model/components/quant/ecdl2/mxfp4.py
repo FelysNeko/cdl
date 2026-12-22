@@ -15,7 +15,7 @@ from cdl.model.components.quant.block import (
     squeeze_block_scale,
     ungroup_blocks,
 )
-from cdl.model.components.quant.ecdl2.ecdl2 import (
+from cdl.model.components.quant.ecdl2.generic import (
     ExtendedCdl2QuantForActivation,
     ExtendedCdl2QuantForWeight,
     ExtendedCdl2Tensor,

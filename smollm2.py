@@ -30,7 +30,7 @@ from cdl.core.format.fp4 import E2M1SingleZero
 from cdl.core.format.fp8 import E4M3, E8M0, UE4M3ExcludeZero
 from cdl.corpus import build_streaming_loaders
 from cdl.model.components.linear import QLinear, QLinearMixin
-from cdl.model.components.quant.ccdl.ccdl import (
+from cdl.model.components.quant.ccdl.generic import (
     CascadedCdlQuantForWeight,
     CascadedCdlQuantMixin,
 )
@@ -46,7 +46,7 @@ from cdl.model.components.quant.ccdl.nvfp4 import (
     Nvfp4CascadedCdlQuantForActivation,
     Nvfp4CascadedCdlQuantForWeight,
 )
-from cdl.model.components.quant.ecdl.ecdl import (
+from cdl.model.components.quant.ecdl.generic import (
     ExtendedCdlQuantForWeight,
     ExtendedCdlQuantMixin,
 )
@@ -62,7 +62,7 @@ from cdl.model.components.quant.ecdl.nvfp4 import (
     Nvfp4ExtendedCdlQuantForActivation,
     Nvfp4ExtendedCdlQuantForWeight,
 )
-from cdl.model.components.quant.ecdl2.ecdl2 import (
+from cdl.model.components.quant.ecdl2.generic import (
     ExtendedCdl2QuantForActivation,
     ExtendedCdl2QuantMixin,
 )
@@ -74,8 +74,8 @@ from cdl.model.components.quant.ecdl2.nvfp4 import (
     Nvfp4ExtendedCdl2QuantForActivation,
     Nvfp4ExtendedCdl2QuantForWeight,
 )
-from cdl.model.components.quant.identity.identity import IdentityQuant
-from cdl.model.components.quant.ste.ste import SteQuant
+from cdl.model.components.quant.identity.generic import IdentityQuant
+from cdl.model.components.quant.ste.generic import SteQuant
 
 logger = logging.getLogger(__name__)
 
