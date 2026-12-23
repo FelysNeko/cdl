@@ -86,6 +86,7 @@ class Nvfp4ExtendedCdl2QuantForActivation(ExtendedCdl2QuantForActivation):
         input_shape: Sequence[int],
         block_dims: Sequence[bool],
         softness_factor: float,
+        global_scale_momentum: float,
         kernel: Literal["torch", "triton"] = "torch",
     ) -> None:
         super().__init__(
@@ -97,6 +98,8 @@ class Nvfp4ExtendedCdl2QuantForActivation(ExtendedCdl2QuantForActivation):
             softness_factor,
             scale_mode="nvidia-given-global-scale",
         )
+        self.global_scale_momentum = global_scale_momentum
+        self.register_buffer("global_scale", torch.ones((), dtype=torch.float32))
         self.kernel = kernel
         if kernel == "triton" and (
             any(self.block_dims[:-1]) or not self.block_dims[-1]
@@ -104,6 +107,16 @@ class Nvfp4ExtendedCdl2QuantForActivation(ExtendedCdl2QuantForActivation):
             raise NotImplementedError(
                 f"activation triton kernel only supports 1D trailing block scaling, got block_dims={self.block_dims}"
             )
+
+    @torch.no_grad()
+    def update_global_scale(self, x: torch.Tensor) -> None:
+        f_max = float(
+            self.value_format.level.amax() * self.block_scale_format.level.amax()
+        )
+        batch_scale = (
+            x.detach().abs().amax().to(torch.float32) / f_max
+        ).clamp_min(torch.finfo(torch.float32).tiny)
+        self.global_scale.lerp_(batch_scale, self.global_scale_momentum)
 
     def eval_forward(self, x: torch.Tensor) -> QTensor:
         if self.kernel == "torch":
@@ -132,7 +145,9 @@ class Nvfp4ExtendedCdl2QuantForActivation(ExtendedCdl2QuantForActivation):
 
     def training_forward(self, x: torch.Tensor) -> QTensor:
         if self.kernel == "torch":
-            return super().training_forward(x)
+            out = super().training_forward(x)
+            self.update_global_scale(x)
+            return out
 
         blocked_input, block_mask, orig_shape = self.group_tensor_into_blocks(x)
         packed_values, packed_block_scale, grad_proxy, global_scale = nvfp4_ecdl2_quant(
@@ -141,6 +156,7 @@ class Nvfp4ExtendedCdl2QuantForActivation(ExtendedCdl2QuantForActivation):
             self.softness_factor,
             False,
         )
+        self.update_global_scale(x)
         return PackedNvfp4ExtendedCdl2Tensor(
             packed_values=packed_values,
             packed_block_scale=packed_block_scale,

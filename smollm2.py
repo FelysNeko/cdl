@@ -201,6 +201,7 @@ class ModelConfig:
     activation_kappa: float = 16.0
     activation_kappa_bwd: float | None = 2.0
     activation_q_kappa_bwd: float | None = None
+    activation_global_scale_momentum: float | None = None
     kv_kappa: float = 16.0
     kv_kappa_bwd: float | None = 2.0
     kv_q_kappa_bwd: float | None = None
@@ -278,6 +279,13 @@ class ModelConfig:
             )
         if self.weight_kappa <= 0:
             raise ValueError(f"weight_kappa must be > 0, got {self.weight_kappa}")
+        if "nvfp4_ecdl2" in (self.activation, self.kv) and (
+            self.activation_global_scale_momentum is None
+            or not (0.0 <= self.activation_global_scale_momentum <= 1.0)
+        ):
+            raise ValueError(
+                f"activation_global_scale_momentum must be in [0, 1] for 'nvfp4_ecdl2', got {self.activation_global_scale_momentum!r}"
+            )
         if self.weight_kappa_end is not None:
             if not self.weight.endswith(("_ccdl", "_ecdl")):
                 raise ValueError(
@@ -497,6 +505,15 @@ def build_input_quant(
         )
     if spec.family == "ecdl2":
         assert kappa_backward is not None
+        if spec.act_cls is Nvfp4ExtendedCdl2QuantForActivation:
+            assert cfg.activation_global_scale_momentum is not None
+            return spec.act_cls(
+                input_shape,
+                block_dims,
+                softness_factor=kappa_backward,
+                global_scale_momentum=cfg.activation_global_scale_momentum,
+                kernel=cfg.kernel,
+            )
         return spec.act_cls(
             input_shape,
             block_dims,
@@ -716,22 +733,6 @@ class ModelController(
         )
         groups = list(cascaded_groups)
         param_ids = {id(p) for p in cascaded_params}
-        ecdl2_params = [
-            m.log_global_scale
-            for m in self.modules()
-            if isinstance(m, ExtendedCdl2QuantForActivation)
-            and m.log_global_scale is not None
-            and m.log_global_scale.requires_grad
-        ]
-        if ecdl2_params:
-            groups.append(
-                {
-                    "params": ecdl2_params,
-                    "lr": cfg.quant_adamw_lr,
-                    "weight_decay": 0.0,
-                }
-            )
-            param_ids.update(id(p) for p in ecdl2_params)
         return groups, param_ids
 
 
@@ -807,7 +808,6 @@ def init_activation_q(
     controller.q_linear_switch_backend("native", False)
     samples = [block.unsqueeze(0).to(device) for block in calib_blocks]
     controller.cascaded_cdl_init_act_q_pass(iter(samples))
-    controller.extended_cdl2_init_act_global_scale_pass(iter(samples))
     controller.q_linear_switch_backend(backend, low_precision_backward)
 
     for key, value in controller.quant_stats().items():
@@ -1239,6 +1239,7 @@ def run_training(
             grad_norm = step_optimizer(
                 trainable, optimizer, lr_scheduler, master_pairs, cfg.train.grad_clip
             )
+            controller.extended_cdl2_sync_act_global_scale()
             global_step += 1
 
             if (

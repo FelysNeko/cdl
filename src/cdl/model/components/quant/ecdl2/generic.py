@@ -1,9 +1,10 @@
 import math
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
 import torch
+import torch.distributed as dist
 from torch import nn
 
 from cdl.api.format import Format
@@ -13,7 +14,6 @@ from cdl.model.components.quant.block import (
     group_blocks_by_dims,
     ungroup_blocks,
 )
-from cdl.model.mixin.batchnorm_batch_stats import BatchNormBatchStatsMixin
 
 
 @dataclass
@@ -94,10 +94,7 @@ class ExtendedCdl2Quant(Quant):
         self.scale_mode = scale_mode
         self.softness_factor = softness_factor
         self.bypassing = False
-
-    @property
-    def global_scale(self) -> torch.Tensor | None:
-        return None
+        self.register_buffer("global_scale", None)
 
     def group_tensor_into_blocks(
         self, x: torch.Tensor
@@ -173,51 +170,7 @@ class ExtendedCdl2Quant(Quant):
 
 
 class ExtendedCdl2QuantForActivation(ExtendedCdl2Quant):
-    def __init__(
-        self,
-        input_shape: Sequence[int],
-        block_dims: Sequence[bool],
-        value_format: Format,
-        block_scale_format: Format,
-        block_size: int,
-        softness_factor: float,
-        scale_mode: Literal["ocp", "nvidia", "nvidia-given-global-scale"],
-    ):
-        super().__init__(
-            input_shape,
-            block_dims,
-            value_format,
-            block_scale_format,
-            block_size,
-            softness_factor,
-            scale_mode,
-        )
-        self.log_global_scale = (
-            nn.Parameter(torch.zeros((), dtype=torch.float32))
-            if self.scale_mode == "nvidia-given-global-scale"
-            else None
-        )
-
-    @property
-    def global_scale(self) -> torch.Tensor | None:
-        if self.log_global_scale is None:
-            return None
-        return self.log_global_scale.float().exp()
-
-    @torch.no_grad()
-    def init_global_scale_from_absmax(self, absmax: float | torch.Tensor) -> None:
-        if self.log_global_scale is None:
-            return
-        f_max = float(
-            self.value_format.level.amax() * self.block_scale_format.level.amax()
-        )
-        g_scale = (
-            torch.as_tensor(
-                absmax, device=self.log_global_scale.device, dtype=torch.float32
-            ).reshape(())
-            / f_max
-        ).clamp_min(torch.finfo(torch.float32).tiny)
-        self.log_global_scale.copy_(g_scale.log())
+    pass
 
 
 class ExtendedCdl2QuantForWeight(ExtendedCdl2Quant):
@@ -246,7 +199,7 @@ class ExtendedCdl2QuantForWeight(ExtendedCdl2Quant):
         )
 
 
-class ExtendedCdl2QuantMixin(BatchNormBatchStatsMixin):
+class ExtendedCdl2QuantMixin(nn.Module):
     def extended_cdl2_get_weight_quant_counts(self) -> int:
         return sum(
             m.num_quantized_params
@@ -262,49 +215,20 @@ class ExtendedCdl2QuantMixin(BatchNormBatchStatsMixin):
         )
 
     @torch.no_grad()
-    def extended_cdl2_init_act_global_scale_pass(
-        self, samples: Iterable[torch.Tensor]
-    ) -> None:
+    def extended_cdl2_sync_act_global_scale(self) -> None:
+        if not (dist.is_available() and dist.is_initialized()):
+            return
+        if dist.get_world_size() <= 1:
+            return
         modules = [
             m
             for m in self.modules()
             if isinstance(m, ExtendedCdl2QuantForActivation)
-            and m.log_global_scale is not None
+            and m.global_scale is not None
         ]
         if not modules:
             return
-
-        stats: dict[ExtendedCdl2QuantForActivation, torch.Tensor] = {}
-
-        def hook(m: nn.Module, args: tuple[torch.Tensor, ...]) -> None:
-            absmax = (
-                args[0]
-                .detach()
-                .float()
-                .abs()
-                .amax()
-                .clamp_min(torch.finfo(torch.float32).tiny)
-            )
-            previous = stats.get(m)
-            stats[m] = absmax if previous is None else torch.maximum(previous, absmax)
-
-        handles = [m.register_forward_pre_hook(hook) for m in modules]
-
-        was_training = self.training
-        self.eval()
-        for m in modules:
-            m.bypassing = True
-        try:
-            with self.batchnorm_batch_stats():
-                for x in samples:
-                    self(x)
-        finally:
-            for h in handles:
-                h.remove()
-            for m in modules:
-                m.bypassing = False
-            self.train(was_training)
-
-        for m in modules:
-            assert m in stats
-            m.init_global_scale_from_absmax(stats[m])
+        packed = torch.stack([m.global_scale for m in modules])
+        dist.all_reduce(packed, op=dist.ReduceOp.MAX)
+        for m, synced in zip(modules, packed):
+            m.global_scale.copy_(synced)
