@@ -6,7 +6,10 @@ from torch import nn
 
 from cdl.api.quant import MatMul, Quant
 from cdl.core.mm import mxfp4, mxfp8, native, nvfp4
-from cdl.model.components.quant.ste.generic import SteQuant
+from cdl.model.components.quant.ste.generic import (
+    SteQuantForActivation,
+    SteQuantForWeight,
+)
 
 type Backend = Literal["native", "nvfp4", "mxfp4", "mxfp8"]
 
@@ -42,8 +45,8 @@ class QLinear(nn.Linear):
         dtype: Any | None = None,
     ):
         super().__init__(in_features, out_features, bias, device, dtype)
-        self.activation_quant = SteQuant(None, False)
-        self.weight_quant = SteQuant(None, False)
+        self.activation_quant = SteQuantForActivation(None)
+        self.weight_quant = SteQuantForWeight(None, True)
         self.backend = "native"
         self.low_precision_backward = False
         self.lora = nn.Identity()

@@ -6,7 +6,10 @@ from torch import nn
 
 from cdl.api.quant import MatMul, Quant
 from cdl.core.mm import mxfp4, mxfp8, native, nvfp4
-from cdl.model.components.quant.ste.generic import SteQuant
+from cdl.model.components.quant.ste.generic import (
+    SteQuantForActivation,
+    SteQuantForWeight,
+)
 
 type Backend = Literal["native", "nvfp4", "mxfp4", "mxfp8"]
 
@@ -37,8 +40,8 @@ class QConv2d(nn.Conv2d):
             dtype=dtype,
         )
         nn.init.kaiming_normal_(self.weight, mode="fan_out", nonlinearity="relu")
-        self.activation_quant = SteQuant(None, False)
-        self.weight_quant = SteQuant(None, False)
+        self.activation_quant = SteQuantForActivation(None)
+        self.weight_quant = SteQuantForWeight(None, True)
         self.backend = "native"
         self.low_precision_backward = False
 

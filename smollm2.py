@@ -75,14 +75,20 @@ from cdl.model.components.quant.ecdl2.nvfp4 import (
     Nvfp4ExtendedCdl2QuantForWeight,
 )
 from cdl.model.components.quant.identity.generic import IdentityQuant
-from cdl.model.components.quant.ste.generic import SteQuant
+from cdl.model.components.quant.ste.generic import (
+    SteQuant,
+    SteQuantForActivation,
+    SteQuantForWeight,
+    SteQuantMixin,
+)
+from cdl.model.components.quant.ste.nvfp4 import Nvfp4SteQuantForActivation
 
 logger = logging.getLogger(__name__)
 
 MODEL_DTYPE = torch.bfloat16
 KERNEL_VARIANTS = ("torch", "triton")
 BACKEND_VARIANTS = ("native", "nvfp4", "mxfp4", "mxfp8")
-STE_FORMAT_VARIANTS = ("nvfp4", "mxfp4", "mxfp8")
+STE_FORMAT_VARIANTS = ("nvfp4", "nvfp4-causal", "mxfp4", "mxfp8")
 LR_DECAY_VARIANTS = ("constant", "cosine", "wsd")
 COMPILE_MODES = (
     "auto",
@@ -279,12 +285,15 @@ class ModelConfig:
             )
         if self.weight_kappa <= 0:
             raise ValueError(f"weight_kappa must be > 0, got {self.weight_kappa}")
-        if "nvfp4_ecdl2" in (self.activation, self.kv) and (
+        needs_nvfp4_gs_momentum = "nvfp4_ecdl2" in (self.activation, self.kv) or (
+            "ste" in (self.activation, self.kv) and self.ste_format == "nvfp4-causal"
+        )
+        if needs_nvfp4_gs_momentum and (
             self.activation_global_scale_momentum is None
             or not (0.0 <= self.activation_global_scale_momentum <= 1.0)
         ):
             raise ValueError(
-                f"activation_global_scale_momentum must be in [0, 1] for 'nvfp4_ecdl2', got {self.activation_global_scale_momentum!r}"
+                f"activation_global_scale_momentum must be in [0, 1] for nvfp4 activation quantizers, got {self.activation_global_scale_momentum!r}"
             )
         if self.weight_kappa_end is not None:
             if not self.weight.endswith(("_ccdl", "_ecdl")):
@@ -460,7 +469,7 @@ def infer_quant_formats(cfg: ModelConfig) -> set[str]:
     if cfg.backend != "native":
         formats.add(cfg.backend)
     if cfg.ste_format is not None:
-        formats.add(cfg.ste_format)
+        formats.add("nvfp4" if cfg.ste_format == "nvfp4-causal" else cfg.ste_format)
     for variant in (cfg.activation, cfg.weight, cfg.kv):
         if variant in QUANT_SPEC_MAP:
             formats.add(variant.split("_", 1)[0])
@@ -491,7 +500,10 @@ def build_input_quant(
     if variant == "none":
         return IdentityQuant()
     if variant == "ste":
-        return SteQuant(ste_simulation(cfg), False)
+        if cfg.ste_format == "nvfp4-causal":
+            assert cfg.activation_global_scale_momentum is not None
+            return Nvfp4SteQuantForActivation(cfg.activation_global_scale_momentum)
+        return SteQuantForActivation(ste_simulation(cfg))
     spec = QUANT_SPEC_MAP[variant]
     block_dims = (False,) * (len(input_shape) - 1) + (True,)
     if spec.family == "ccdl":
@@ -572,7 +584,7 @@ def build_weight_quant(cfg: ModelConfig, weight: torch.Tensor):
     if cfg.weight == "none":
         return IdentityQuant()
     if cfg.weight == "ste":
-        return SteQuant(ste_simulation(cfg), cfg.weight_block_2d)
+        return SteQuantForWeight(ste_simulation(cfg), cfg.weight_block_2d)
     spec = QUANT_SPEC_MAP[cfg.weight]
     block_dims = (
         (True, True) if cfg.weight_block_2d else (False,) * (weight.ndim - 1) + (True,)
@@ -608,6 +620,7 @@ class ModelController(
     CascadedCdlQuantMixin,
     ExtendedCdlQuantMixin,
     ExtendedCdl2QuantMixin,
+    SteQuantMixin,
 ):
     def __init__(self, model: nn.Module):
         super().__init__()
@@ -706,7 +719,7 @@ class ModelController(
         out = self.cascaded_cdl_quant_stats()
         for name, m in self.named_modules():
             if (
-                isinstance(m, ExtendedCdl2QuantForActivation)
+                isinstance(m, (ExtendedCdl2QuantForActivation, SteQuantForActivation))
                 and m.global_scale is not None
             ):
                 name = name.removeprefix("_orig_mod.")
@@ -1240,6 +1253,7 @@ def run_training(
                 trainable, optimizer, lr_scheduler, master_pairs, cfg.train.grad_clip
             )
             controller.extended_cdl2_sync_act_global_scale()
+            controller.ste_sync_act_global_scale()
             global_step += 1
 
             if (

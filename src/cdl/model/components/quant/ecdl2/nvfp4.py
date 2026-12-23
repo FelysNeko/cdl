@@ -113,9 +113,9 @@ class Nvfp4ExtendedCdl2QuantForActivation(ExtendedCdl2QuantForActivation):
         f_max = float(
             self.value_format.level.amax() * self.block_scale_format.level.amax()
         )
-        batch_scale = (
-            x.detach().abs().amax().to(torch.float32) / f_max
-        ).clamp_min(torch.finfo(torch.float32).tiny)
+        batch_scale = (x.detach().abs().amax().to(torch.float32) / f_max).clamp_min(
+            torch.finfo(torch.float32).tiny
+        )
         self.global_scale.lerp_(batch_scale, self.global_scale_momentum)
 
     def eval_forward(self, x: torch.Tensor) -> QTensor:
