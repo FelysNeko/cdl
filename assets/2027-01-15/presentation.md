@@ -55,11 +55,17 @@ Additionally, we want to show that:
 
 ---
 
-## Friend or Opponent
+## Friend or Foe
 
-We should **take advantage** of Quartet, Quartet II, NVIDIA's Recipe, etc. They improve $E[Q(x)] = x$, which is critical for gradients. However, they still operate on the straight-through estimator.
+We should **take advantage** of Quartet II and NVIDIA's Recipe, etc. They improve $E[Q(x)] = x$, which is critical for accurate gradients.
 
 We need to **outperform** the following non-STE methods: DGE, etc. They all try to find better proxies than STE, but only a few of them have been verified in pre-training.
+
+In short:
+
+$$
+\frac{\partial \mathcal{L}}{\partial x} = \underbrace{\frac{\partial \mathcal{L}}{\partial Y}\, W_q^\top}_{\text{RHT + SR / MS-EDEN}} \cdot \underbrace{\frac{\partial Q(x)}{\partial x}}_{\text{CDL / DGE}}
+$$
 
 ---
 
