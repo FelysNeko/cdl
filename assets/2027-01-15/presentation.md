@@ -4,7 +4,7 @@ math: mathjax
 paginate: true
 ---
 
-# Happy New Year
+# Happy New Year ♪
 
 ---
 
@@ -38,7 +38,7 @@ We want to outperform other backward proxies on the following two experiments:
 
 ---
 
-## Why Not 4-Bit Gradients?
+### Why Not 4-Bit Gradients?
 
 There is no widely verified 4-bit gradient recipe, and we do not need to incorporate it to show how good our new proxy is. Nonetheless, we will still test 4-bit gradients to show something else (see the next slide).
 
@@ -77,30 +77,65 @@ _Lacks novelty though?_
 
 ---
 
-## Weekly Results for Pre-training
+# Weekly Results for Pre-training
+
+1. Long-horizon training performance
+2. Robustness to noisy gradients
+
+---
+
+## Long-Horizon Training
+
+10B tokens on SmolLM2-135M (W4A4G16KV16): $\mathrm{STE}$ does not converge!
+
+![](g16.png)
+
+---
+
+### The Problem: Outlier
+
+![](outlier.png)
+
+$\mathrm{CDL}$ works because it diminishes outlier gradients. An intuitive alternative is $\mathrm{sigmoid}$.
+
+---
+
+### The Cheap Alternative
+
+Companding outperforms non-companding ($+2.89$ PPL). Its shape is not perfect, but it constrains outliers at $\pm6$, and $\mathrm{sigmoid}$ can do the same.
+
+![](gradient.png)
+
+Note: [TetraJet-v2](https://arxiv.org/abs/2510.27527) mentioned weight oscillation, and $\mathrm{CDL}$ can fix it but $\mathrm{sigmoid}$ cannot.
+
+---
+
+## Fun Fact
+
+This might be the first method that does **not** require $\mathrm{RHT}$ or high-precision residuals during the forward pass. In other words, it has zero overhead during inference.
+
+_Yet, we need larger-scale verification._
+
+---
+
+# Weekly Results for Post-training
 
 Nothing for this week.
 
 ---
 
-## Weekly Results for Post-training
+# Weekly Results for Kernel Optimization
 
 Nothing for this week.
 
 ---
 
-## Weekly Results for Kernel Optimization
+# Weekly Paper Sharing
 
 Nothing for this week.
 
 ---
 
-## Weekly Paper Sharing
-
-Nothing for this week.
-
----
-
-## Next Move
+# Next Move
 
 Nothing for this week.
