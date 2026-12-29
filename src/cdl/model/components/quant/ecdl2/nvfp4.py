@@ -99,6 +99,9 @@ class Nvfp4ExtendedCdl2QuantForActivation(ExtendedCdl2QuantForActivation):
             scale_mode="nvidia-given-global-scale",
         )
         self.global_scale_momentum = global_scale_momentum
+        self._f_max = float(
+            self.value_format.level.amax() * self.block_scale_format.level.amax()
+        )
         self.register_buffer("global_scale", torch.ones((), dtype=torch.float32))
         self.kernel = kernel
         if kernel == "triton" and (
@@ -110,12 +113,9 @@ class Nvfp4ExtendedCdl2QuantForActivation(ExtendedCdl2QuantForActivation):
 
     @torch.no_grad()
     def update_global_scale(self, x: torch.Tensor) -> None:
-        f_max = float(
-            self.value_format.level.amax() * self.block_scale_format.level.amax()
-        )
-        batch_scale = (x.detach().abs().amax().to(torch.float32) / f_max).clamp_min(
-            torch.finfo(torch.float32).tiny
-        )
+        batch_scale = (
+            x.detach().abs().amax().to(torch.float32) / self._f_max
+        ).clamp_min(torch.finfo(torch.float32).tiny)
         self.global_scale.lerp_(batch_scale, self.global_scale_momentum)
 
     def eval_forward(self, x: torch.Tensor) -> QTensor:
