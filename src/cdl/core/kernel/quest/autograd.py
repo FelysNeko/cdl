@@ -142,7 +142,9 @@ def quest_quant(
         raise ValueError(f"threshold must be >= 0, got {threshold!r}")
     if global_scale is not None:
         g_scale = (
-            global_scale.detach().to(device=values.device, dtype=torch.float32).reshape(())
+            global_scale.detach()
+            .to(device=values.device, dtype=torch.float32)
+            .reshape(())
         )
     else:
         g_scale = None

@@ -95,9 +95,7 @@ class QuestQuant(Quant):
         self.scale_mode = scale_mode
         self.threshold = float(threshold)
         self.bypassing = False
-
-    def _global_scale_arg(self) -> torch.Tensor | None:
-        return None
+        self.register_buffer("global_scale", None)
 
     def group_tensor_into_blocks(
         self, x: torch.Tensor
@@ -108,7 +106,7 @@ class QuestQuant(Quant):
         blocked_input, block_mask, orig_shape = self.group_tensor_into_blocks(x)
         value_indices, block_scale_indices, global_scale = nearest_round(
             blocked_input,
-            self._global_scale_arg(),
+            self.global_scale,
             block_mask,
             self.value_format,
             self.block_scale_format,
@@ -130,7 +128,7 @@ class QuestQuant(Quant):
         blocked_input, block_mask, orig_shape = self.group_tensor_into_blocks(x)
         value_indices, block_scale_indices, grad_proxy, global_scale = quest_forward(
             blocked_input,
-            self._global_scale_arg(),
+            self.global_scale,
             block_mask,
             self.value_format,
             self.block_scale_format,
