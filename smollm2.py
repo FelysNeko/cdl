@@ -2,15 +2,19 @@ import argparse
 import json
 import logging
 import math
+import os
+import random
 import time
 import uuid
 from collections.abc import Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-import lightning as L
+import numpy as np
 import torch
+import torch.distributed as dist
 import tqdm
 from liger_kernel.transformers.functional import (
     liger_fused_linear_cross_entropy,
@@ -18,6 +22,7 @@ from liger_kernel.transformers.functional import (
 )
 from omegaconf import OmegaConf
 from torch import nn
+from torch.nn.parallel import DistributedDataParallel
 from torch.utils.data import DataLoader
 from torch.utils.tensorboard import SummaryWriter
 from transformers import AutoConfig, AutoModelForCausalLM, LlamaForCausalLM
@@ -443,7 +448,6 @@ def parse_args() -> argparse.Namespace:
     group.add_argument("--resume", type=Path)
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--device", default="auto")
-    parser.add_argument("--devices", type=int, default=1)
     parser.add_argument("--compile", action="store_true")
     parser.add_argument("--compile-mode", choices=COMPILE_MODES, default="auto")
     parser.add_argument("--output-dir", type=Path)
@@ -452,30 +456,113 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def build_fabric(device: str, devices: int) -> L.Fabric:
-    if device == "cpu":
-        accelerator, dev_arg = "cpu", 1
-    elif device.startswith("cuda:"):
-        accelerator, dev_arg = "cuda", [int(device.split(":", 1)[1])]
+@dataclass(frozen=True)
+class DistContext:
+    device: torch.device
+    rank: int = 0
+    local_rank: int = 0
+    world_size: int = 1
+    is_distributed: bool = False
+
+    @property
+    def is_global_zero(self) -> bool:
+        return self.rank == 0
+
+    def barrier(self) -> None:
+        if self.is_distributed:
+            dist.barrier()
+
+    def broadcast_str(self, value: str, src: int = 0) -> str:
+        if not self.is_distributed:
+            return value
+        obj_list = [value]
+        dist.broadcast_object_list(obj_list, src=src)
+        return str(obj_list[0])
+
+    def all_reduce_max(self, value: float) -> float:
+        if not self.is_distributed:
+            return value
+        tensor = torch.tensor(value, dtype=torch.float64, device=self.device)
+        dist.all_reduce(tensor, op=dist.ReduceOp.MAX)
+        return float(tensor.item())
+
+    def destroy(self) -> None:
+        if self.is_distributed and dist.is_initialized():
+            dist.destroy_process_group()
+
+
+def init_distributed(device_arg: str) -> DistContext:
+    world_size = int(os.environ.get("WORLD_SIZE", "1"))
+    rank = int(os.environ.get("RANK", "0"))
+    local_rank = int(os.environ.get("LOCAL_RANK", "0"))
+    if world_size > 1 and "RANK" not in os.environ:
+        raise RuntimeError(
+            "WORLD_SIZE > 1 requires torchrun (RANK/LOCAL_RANK/WORLD_SIZE must be set)"
+        )
+
+    if device_arg == "cpu":
+        device = torch.device("cpu")
+        backend = "gloo"
+    elif device_arg.startswith("cuda:"):
+        if world_size > 1:
+            raise ValueError(
+                f"--device {device_arg!r} cannot be used with multi-process torchrun; use CUDA_VISIBLE_DEVICES instead"
+            )
+        if not torch.cuda.is_available():
+            raise RuntimeError(f"CUDA requested ({device_arg}) but not available")
+        device = torch.device(device_arg)
+        torch.cuda.set_device(device)
+        backend = "nccl"
+    elif device_arg in ("auto", "cuda"):
+        if torch.cuda.is_available():
+            device = torch.device("cuda", local_rank if world_size > 1 else 0)
+            torch.cuda.set_device(device)
+            backend = "nccl"
+        elif device_arg == "cuda":
+            raise RuntimeError("CUDA requested but not available")
+        else:
+            device = torch.device("cpu")
+            backend = "gloo"
     else:
-        accelerator = "cuda" if device == "cuda" else "auto"
-        dev_arg = devices
-    num_devs = len(dev_arg) if isinstance(dev_arg, list) else dev_arg
-    strategy = "ddp" if num_devs > 1 else "auto"
-    return L.Fabric(
-        accelerator=accelerator,
-        devices=dev_arg,
-        strategy=strategy,
-        precision="32-true",
+        raise ValueError(f"Unsupported --device {device_arg!r}")
+
+    is_distributed = world_size > 1
+    if is_distributed:
+        init_kwargs: dict[str, object] = {"backend": backend}
+        if device.type == "cuda":
+            init_kwargs["device_id"] = device
+        dist.init_process_group(**init_kwargs)
+
+    return DistContext(
+        device=device,
+        rank=rank,
+        local_rank=local_rank,
+        world_size=world_size,
+        is_distributed=is_distributed,
     )
 
 
-def resolve_settings(args: argparse.Namespace, fabric: L.Fabric) -> tuple[Path, Config]:
+def seed_everything(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def setup_ddp(module: nn.Module, dist_ctx: DistContext) -> nn.Module:
+    if not dist_ctx.is_distributed:
+        return module
+    device_ids = [dist_ctx.local_rank] if dist_ctx.device.type == "cuda" else None
+    return DistributedDataParallel(module, device_ids=device_ids)
+
+
+def resolve_settings(args: argparse.Namespace, dist_ctx: DistContext) -> tuple[Path, Config]:
     if args.resume:
         resume_path: Path = args.resume.expanduser()
         resume_dir = resume_path.parent if resume_path.is_file() else resume_path
         yaml_path = resume_dir / "config.yaml"
-        if fabric.is_global_zero:
+        if dist_ctx.is_global_zero:
             logger.info(f"using {yaml_path} as config file")
         return resume_dir, load_config(yaml_path)
 
@@ -487,7 +574,7 @@ def resolve_settings(args: argparse.Namespace, fabric: L.Fabric) -> tuple[Path, 
         cfg = Config()
 
     output_dir = (args.output_dir or Path("output")).expanduser()
-    if fabric.is_global_zero:
+    if dist_ctx.is_global_zero:
         run_name = (
             args.run_name
             or f"{time.strftime('%Y-%m-%dT%H-%M-%S')}-{uuid.uuid4().hex[:6]}"
@@ -498,7 +585,7 @@ def resolve_settings(args: argparse.Namespace, fabric: L.Fabric) -> tuple[Path, 
         OmegaConf.save(OmegaConf.structured(cfg), output_dir / "config.yaml")
         with open(output_dir / "args.json", "w", encoding="utf-8") as f:
             json.dump(vars(args).copy(), f, indent=2, default=str)
-    output_dir = Path(fabric.broadcast(str(output_dir), src=0))
+    output_dir = Path(dist_ctx.broadcast_str(str(output_dir), src=0))
     return output_dir, cfg
 
 
@@ -1041,6 +1128,13 @@ def step_optimizer(
 def lm_loss(model: nn.Module, input_ids: torch.Tensor) -> torch.Tensor:
     inputs, targets = input_ids[:, :-1], input_ids[:, 1:]
     hidden = model.model(input_ids=inputs, use_cache=False).last_hidden_state
+    if hidden.device.type != "cuda":
+        logits = nn.functional.linear(hidden, model.lm_head.weight, model.lm_head.bias)
+        return nn.functional.cross_entropy(
+            logits.reshape(-1, logits.shape[-1]).float(),
+            targets.reshape(-1),
+            reduction="mean",
+        )
     return liger_fused_linear_cross_entropy(
         hidden.reshape(-1, hidden.shape[-1]),
         model.lm_head.weight,
@@ -1086,20 +1180,20 @@ def evaluate(model: nn.Module, loader: DataLoader, device: torch.device) -> floa
 
 
 def run_eval(
-    fabric: L.Fabric,
+    dist_ctx: DistContext,
     controller: ModelController,
     loader: DataLoader,
     writer: SummaryWriter | None,
     step: int,
     tag: str,
 ) -> None:
-    if fabric.is_global_zero:
-        ppl = evaluate(controller.model, loader, fabric.device)
+    if dist_ctx.is_global_zero:
+        ppl = evaluate(controller.model, loader, dist_ctx.device)
         logger.info(f"{tag}: test ppl {ppl:.2f}")
         if writer is not None:
             writer.add_scalar("eval/ppl", ppl, step)
             writer.flush()
-    fabric.barrier()
+    dist_ctx.barrier()
 
 
 def resolve_compile_mode(model: nn.Module, mode: str | None = None) -> str:
@@ -1196,7 +1290,7 @@ def anneal_weight_kappa(
 
 
 def save_ckpt(
-    fabric: L.Fabric,
+    dist_ctx: DistContext,
     path: Path,
     controller: ModelController,
     optimizer: torch.optim.Optimizer,
@@ -1205,26 +1299,29 @@ def save_ckpt(
     epoch: int,
     global_step: int,
 ) -> None:
-    model_state = {
-        k.replace("._orig_mod.", "."): v for k, v in controller.state_dict().items()
-    }
-    fabric.save(
-        path,
-        {
+    if dist_ctx.is_global_zero:
+        model_state = {
+            k.replace("._orig_mod.", "."): v for k, v in controller.state_dict().items()
+        }
+        state = {
             "model": model_state,
-            "optimizer": optimizer,
-            "lr_scheduler": lr_scheduler,
-            "train_loader": train_loader,
+            "optimizer": optimizer.state_dict(),
+            "lr_scheduler": lr_scheduler.state_dict(),
+            "train_loader": train_loader.state_dict()
+            if hasattr(train_loader, "state_dict")
+            else None,
             "epoch": epoch,
             "global_step": global_step,
-        },
-    )
-    if fabric.is_global_zero:
+        }
+        tmp_path = path.with_name(f"{path.name}.tmp")
+        torch.save(state, tmp_path)
+        os.replace(tmp_path, path)
         logger.info(f"checkpoint saved to {path}")
+    dist_ctx.barrier()
 
 
 def run_training(
-    fabric: L.Fabric,
+    dist_ctx: DistContext,
     run_model: nn.Module,
     controller: ModelController,
     train_loader: DataLoader,
@@ -1267,10 +1364,10 @@ def run_training(
         if batches_per_epoch is not None and remaining_batches is not None
         else (batches_per_epoch or remaining_batches)
     )
-    if fabric.is_global_zero:
+    if dist_ctx.is_global_zero:
         logger.info(
             f"training started from epoch {start_epoch} step {start_step} "
-            f"(batch_size={cfg.data.batch_size}, grad_accum_steps={grad_accum}, world_size={fabric.world_size})"
+            f"(batch_size={cfg.data.batch_size}, grad_accum_steps={grad_accum}, world_size={dist_ctx.world_size})"
         )
 
     global_step = start_step
@@ -1290,7 +1387,7 @@ def run_training(
             train_loader,
             desc=f"epoch {epoch}",
             total=target_batches,
-            disable=not fabric.is_global_zero,
+            disable=not dist_ctx.is_global_zero,
         )
         for batch_idx, input_ids in enumerate(progress):
             if accum_count == 0:
@@ -1304,16 +1401,19 @@ def run_training(
                 accum_loss = None
 
             torch.compiler.cudagraph_mark_step_begin()
-            batch_ids = input_ids.to(fabric.device)
-            with fabric.no_backward_sync(
-                run_model, enabled=accum_count < window_steps - 1
-            ):
+            batch_ids = input_ids.to(dist_ctx.device)
+            sync_ctx = (
+                run_model.no_sync()
+                if (dist_ctx.is_distributed and accum_count < window_steps - 1)
+                else nullcontext()
+            )
+            with sync_ctx:
                 loss = run_model(batch_ids, compute_loss=True, teacher=teacher_model)
                 step_loss = (
                     loss.detach() / window_steps if window_steps > 1 else loss.detach()
                 )
                 accum_loss = step_loss if accum_loss is None else accum_loss + step_loss
-                fabric.backward(loss / window_steps if window_steps > 1 else loss)
+                (loss / window_steps if window_steps > 1 else loss).backward()
 
             accum_count += 1
             if accum_count < window_steps:
@@ -1337,7 +1437,7 @@ def run_training(
                     writer,
                     controller,
                     optimizer,
-                    fabric.device,
+                    dist_ctx.device,
                     step=global_step,
                     loss=accum_loss,
                     grad_norm=grad_norm,
@@ -1348,7 +1448,7 @@ def run_training(
                 and global_step % cfg.train.save_every_iters == 0
             ):
                 save_ckpt(
-                    fabric,
+                    dist_ctx,
                     output_dir / "last.ckpt",
                     controller,
                     optimizer,
@@ -1361,7 +1461,7 @@ def run_training(
 
             if decay_start is not None and global_step == decay_start:
                 save_ckpt(
-                    fabric,
+                    dist_ctx,
                     output_dir / f"step{global_step}_decay_start.ckpt",
                     controller,
                     optimizer,
@@ -1376,7 +1476,7 @@ def run_training(
                 and global_step % cfg.logging.eval_every_iters == 0
             ):
                 run_eval(
-                    fabric,
+                    dist_ctx,
                     controller,
                     test_loader,
                     writer,
@@ -1388,19 +1488,19 @@ def run_training(
                 stopped_early = True
                 break
 
-        if fabric.is_global_zero:
+        if dist_ctx.is_global_zero:
             logger.info(
                 f"epoch {epoch} completed in {time.perf_counter() - start:.1f}s"
             )
         if stopped_early:
-            if fabric.is_global_zero:
+            if dist_ctx.is_global_zero:
                 logger.info(f"stopping early at step {global_step}")
             break
 
     if global_step != last_saved:
         save_epoch = epoch if stopped_early else epoch + 1
         save_ckpt(
-            fabric,
+            dist_ctx,
             output_dir / "last.ckpt",
             controller,
             optimizer,
@@ -1415,7 +1515,7 @@ def run_training(
         or global_step % cfg.logging.eval_every_iters != 0
     ):
         run_eval(
-            fabric,
+            dist_ctx,
             controller,
             test_loader,
             writer,
@@ -1433,121 +1533,128 @@ def training_pipeline() -> None:
     )
 
     args = parse_args()
-    fabric = build_fabric(args.device, args.devices)
-    fabric.launch()
-
-    if fabric.device.type == "cuda":
-        torch.set_float32_matmul_precision("high")
-    if fabric.is_global_zero:
-        logger.info(
-            f"using {fabric.device} for training (world_size={fabric.world_size})"
-        )
-
-    output_dir, cfg = resolve_settings(args, fabric)
-    cfg.validate()
-    fabric.seed_everything(args.seed, workers=True)
-
-    if fabric.local_rank != 0:
-        fabric.barrier()
-    model = build_model(cfg.model, fabric.device)
-    train_loader, test_loader, calib_blocks = build_loaders(cfg.data, args.workers)
-    if fabric.local_rank == 0:
-        fabric.barrier()
-
-    n_batches = loader_num_batches(train_loader)
-    if fabric.is_global_zero:
-        logger.info(
-            f"streaming train loader ready ({n_batches:,} batches)"
-            if n_batches is not None
-            else "streaming train loader ready"
-        )
-
-    controller = build_controller(
-        model,
-        cfg.model,
-        fabric.device,
-        calib_blocks,
-        gradient_checkpointing=cfg.train.gradient_checkpointing,
-    )
-    if fabric.is_global_zero:
-        log_trainable_census(controller, controller.model)
-
-    optimizer, lr_scheduler, master_pairs = build_optimizer(
-        controller, controller.model, cfg.train
-    )
-    if args.compile:
-        compile_model(controller.model, mode=args.compile_mode)
-    run_model, optimizer = fabric.setup(controller, optimizer)
-    # DDP broadcasts rank-0 weights inside fabric.setup; resync FP32 master copies on every rank.
-    sync_master_from_model(master_pairs)
-    train_loader = fabric.setup_dataloaders(
-        train_loader, use_distributed_sampler=False, move_to_device=False
-    )
-
-    start_epoch, start_step = 0, 0
-    if args.resume:
-        remainder = fabric.load(
-            output_dir / "last.ckpt",
-            {
-                "model": run_model,
-                "optimizer": optimizer,
-                "lr_scheduler": lr_scheduler,
-                "train_loader": train_loader,
-            },
-        )
-        start_epoch = int(remainder.get("epoch", 0))
-        start_step = int(remainder.get("global_step", 0))
-        # Sync param-group LRs to the active schedule at start_step so changing
-        # lr_decay/decay_steps on resume takes effect immediately without lag.
-        for group, base_lr in zip(optimizer.param_groups, lr_scheduler.base_lrs):
-            group["lr"] = base_lr * lr_scheduler.lr_lambdas[0](lr_scheduler.last_epoch)
-        sync_master_from_model(master_pairs)
-        if fabric.is_global_zero:
+    dist_ctx = init_distributed(args.device)
+    writer: SummaryWriter | None = None
+    try:
+        if dist_ctx.device.type == "cuda":
+            torch.set_float32_matmul_precision("high")
+        if dist_ctx.is_global_zero:
             logger.info(
-                f"checkpoint loaded from {output_dir} (epoch={start_epoch}, step={start_step})"
+                f"using {dist_ctx.device} for training (world_size={dist_ctx.world_size})"
             )
 
-    teacher_model: nn.Module | None = None
-    if cfg.train.kl_distill:
-        if controller.model.lm_head.bias is not None:
-            raise ValueError("kl_distill requires lm_head without bias")
-        teacher_model = AutoModelForCausalLM.from_pretrained(
-            cfg.model.model_id, dtype=MODEL_DTYPE
-        ).to(fabric.device)
-        untie_and_freeze(teacher_model, freeze_all=True, train_head=False)
-        teacher_model.eval()
+        output_dir, cfg = resolve_settings(args, dist_ctx)
+        cfg.validate()
+        seed_everything(args.seed)
+
+        if dist_ctx.local_rank != 0:
+            dist_ctx.barrier()
+        model = build_model(cfg.model, dist_ctx.device)
+        train_loader, test_loader, calib_blocks = build_loaders(cfg.data, args.workers)
+        if dist_ctx.local_rank == 0:
+            dist_ctx.barrier()
+
+        n_batches = loader_num_batches(train_loader)
+        if dist_ctx.is_global_zero:
+            logger.info(
+                f"streaming train loader ready ({n_batches:,} batches)"
+                if n_batches is not None
+                else "streaming train loader ready"
+            )
+
+        controller = build_controller(
+            model,
+            cfg.model,
+            dist_ctx.device,
+            calib_blocks,
+            gradient_checkpointing=cfg.train.gradient_checkpointing,
+        )
+        if dist_ctx.is_global_zero:
+            log_trainable_census(controller, controller.model)
+
+        optimizer, lr_scheduler, master_pairs = build_optimizer(
+            controller, controller.model, cfg.train
+        )
         if args.compile:
-            for layer in teacher_model.model.layers:
-                layer.compile(dynamic=False, mode="default")
+            compile_model(controller.model, mode=args.compile_mode)
+        run_model = setup_ddp(controller, dist_ctx)
+        # DDP broadcasts rank-0 weights at construction; resync FP32 master copies on every rank.
+        sync_master_from_model(master_pairs)
+        base_controller = unwrap_controller(run_model)
 
-    base_controller = unwrap_controller(run_model)
+        start_epoch, start_step = 0, 0
+        if args.resume:
+            resume_path = args.resume.expanduser()
+            ckpt_path = resume_path if resume_path.is_file() else output_dir / "last.ckpt"
+            ckpt = torch.load(
+                ckpt_path, map_location=dist_ctx.device, weights_only=False
+            )
+            model_state = {
+                k.replace("._orig_mod.", "."): v for k, v in ckpt["model"].items()
+            }
+            base_controller.load_state_dict(model_state)
+            optimizer.load_state_dict(ckpt["optimizer"])
+            lr_scheduler.load_state_dict(ckpt["lr_scheduler"])
+            if ckpt.get("train_loader") is not None and hasattr(
+                train_loader, "load_state_dict"
+            ):
+                train_loader.load_state_dict(ckpt["train_loader"])
+            start_epoch = int(ckpt.get("epoch", 0))
+            start_step = int(ckpt.get("global_step", 0))
+            # Sync param-group LRs to the active schedule at start_step so changing
+            # lr_decay/decay_steps on resume takes effect immediately without lag.
+            for group, base_lr in zip(optimizer.param_groups, lr_scheduler.base_lrs):
+                group["lr"] = base_lr * lr_scheduler.lr_lambdas[0](
+                    lr_scheduler.last_epoch
+                )
+            sync_master_from_model(master_pairs)
+            dist_ctx.barrier()
+            if dist_ctx.is_global_zero:
+                logger.info(
+                    f"checkpoint loaded from {ckpt_path} (epoch={start_epoch}, step={start_step})"
+                )
 
-    writer = (
-        SummaryWriter(log_dir=str(output_dir / "tensorboard"))
-        if fabric.is_global_zero
-        else None
-    )
-    run_training(
-        fabric,
-        run_model,
-        base_controller,
-        train_loader,
-        test_loader,
-        optimizer,
-        lr_scheduler,
-        writer,
-        cfg,
-        output_dir,
-        start_epoch,
-        start_step,
-        master_pairs,
-        teacher_model=teacher_model,
-    )
+        teacher_model: nn.Module | None = None
+        if cfg.train.kl_distill:
+            if controller.model.lm_head.bias is not None:
+                raise ValueError("kl_distill requires lm_head without bias")
+            teacher_model = AutoModelForCausalLM.from_pretrained(
+                cfg.model.model_id, dtype=MODEL_DTYPE
+            ).to(dist_ctx.device)
+            untie_and_freeze(teacher_model, freeze_all=True, train_head=False)
+            teacher_model.eval()
+            if args.compile:
+                for layer in teacher_model.model.layers:
+                    layer.compile(dynamic=False, mode="default")
 
-    if fabric.is_global_zero:
-        logger.info("training finished")
-    if writer is not None:
-        writer.close()
+        writer = (
+            SummaryWriter(log_dir=str(output_dir / "tensorboard"))
+            if dist_ctx.is_global_zero
+            else None
+        )
+        run_training(
+            dist_ctx,
+            run_model,
+            base_controller,
+            train_loader,
+            test_loader,
+            optimizer,
+            lr_scheduler,
+            writer,
+            cfg,
+            output_dir,
+            start_epoch,
+            start_step,
+            master_pairs,
+            teacher_model=teacher_model,
+        )
+
+        if dist_ctx.is_global_zero:
+            logger.info("training finished")
+    finally:
+        if writer is not None:
+            writer.close()
+        dist_ctx.destroy()
 
 
 if __name__ == "__main__":

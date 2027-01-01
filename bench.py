@@ -5,7 +5,6 @@ import logging
 import time
 from typing import Literal
 
-import lightning as L
 import torch
 
 from smollm2 import (
@@ -13,10 +12,12 @@ from smollm2 import (
     COMPILE_MODES,
     ModelConfig,
     build_controller,
-    build_fabric,
     build_model,
     compile_model,
+    init_distributed,
     resolve_compile_mode,
+    seed_everything,
+    setup_ddp,
 )
 
 VariantName = Literal["identity-identity", "ste-ste", "ccdl-ste", "ccdl-ecdl"]
@@ -95,13 +96,6 @@ def sync_device(device: torch.device) -> None:
         torch.cuda.synchronize(device)
 
 
-def max_across_ranks(fabric: L.Fabric, value: float) -> float:
-    if fabric.world_size <= 1:
-        return value
-    tensor = torch.tensor(value, dtype=torch.float64, device=fabric.device)
-    return float(fabric.all_reduce(tensor, reduce_op="max").item())
-
-
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Benchmark pretraining throughput")
     parser.add_argument(
@@ -155,15 +149,14 @@ def parse_args() -> argparse.Namespace:
         help="Enable activation checkpointing",
     )
     parser.add_argument("--device", type=str, default="auto")
-    parser.add_argument("--devices", type=int, default=1)
     parser.add_argument("--seed", type=int, default=42)
     return parser.parse_args()
 
 
-def run_step(fabric: L.Fabric, model: torch.nn.Module, batch: torch.Tensor) -> None:
+def run_step(model: torch.nn.Module, batch: torch.Tensor) -> None:
     model.zero_grad(set_to_none=True)
     torch.compiler.cudagraph_mark_step_begin()
-    fabric.backward(model(batch, compute_loss=True))
+    model(batch, compute_loss=True).backward()
 
 
 def main() -> None:
@@ -186,111 +179,111 @@ def main() -> None:
     model_cfg = build_variant_config(args.model, args.variant, args.backend)
     model_cfg.validate()
 
-    fabric = build_fabric(args.device, args.devices)
-    fabric.launch()
-    if fabric.device.type == "cuda":
-        torch.set_float32_matmul_precision("high")
-    if not fabric.is_global_zero:
-        logging.getLogger().setLevel(logging.WARNING)
-    fabric.seed_everything(args.seed)
+    dist_ctx = init_distributed(args.device)
+    try:
+        if dist_ctx.device.type == "cuda":
+            torch.set_float32_matmul_precision("high")
+        if not dist_ctx.is_global_zero:
+            logging.getLogger().setLevel(logging.WARNING)
+        seed_everything(args.seed)
 
-    if fabric.is_global_zero:
-        logger.info(
-            f"pretrain bench: model={args.model} variant={args.variant} "
-            f"backend={model_cfg.backend} bs={args.batch_size} seq={args.seq_length} "
-            f"world_size={fabric.world_size} compile={args.compile}"
+        if dist_ctx.is_global_zero:
+            logger.info(
+                f"pretrain bench: model={args.model} variant={args.variant} "
+                f"backend={model_cfg.backend} bs={args.batch_size} seq={args.seq_length} "
+                f"world_size={dist_ctx.world_size} compile={args.compile}"
+            )
+
+        if dist_ctx.local_rank != 0:
+            dist_ctx.barrier()
+        model = build_model(model_cfg, dist_ctx.device)
+        if dist_ctx.local_rank == 0:
+            dist_ctx.barrier()
+
+        vocab_size = model.config.vocab_size
+        calib_blocks = torch.randint(0, vocab_size, (8, args.seq_length), dtype=torch.long)
+        controller = build_controller(
+            model,
+            model_cfg,
+            dist_ctx.device,
+            calib_blocks,
+            gradient_checkpointing=args.gradient_checkpointing,
         )
 
-    if fabric.local_rank != 0:
-        fabric.barrier()
-    model = build_model(model_cfg, fabric.device)
-    if fabric.local_rank == 0:
-        fabric.barrier()
+        if args.compile:
+            compile_model(controller.model, mode=args.compile_mode)
+        resolved_mode = resolve_compile_mode(controller.model, args.compile_mode)
+        run_model = setup_ddp(controller, dist_ctx)
+        run_model.train()
 
-    vocab_size = model.config.vocab_size
-    calib_blocks = torch.randint(0, vocab_size, (8, args.seq_length), dtype=torch.long)
-    controller = build_controller(
-        model,
-        model_cfg,
-        fabric.device,
-        calib_blocks,
-        gradient_checkpointing=args.gradient_checkpointing,
-    )
+        synthetic_batch = torch.randint(
+            0,
+            vocab_size,
+            (args.batch_size, args.seq_length),
+            device=dist_ctx.device,
+            dtype=torch.long,
+        )
 
-    if args.compile:
-        compile_model(controller.model, mode=args.compile_mode)
-    resolved_mode = resolve_compile_mode(controller.model, args.compile_mode)
-    run_model = fabric.setup(controller)
-    run_model.train()
+        for _ in range(args.warmup_steps):
+            run_step(run_model, synthetic_batch)
+            if dist_ctx.device.type == "cuda":
+                gc.collect()
+                torch.cuda.empty_cache()
 
-    synthetic_batch = torch.randint(
-        0,
-        vocab_size,
-        (args.batch_size, args.seq_length),
-        device=fabric.device,
-        dtype=torch.long,
-    )
+        sync_device(dist_ctx.device)
+        dist_ctx.barrier()
+        warmup_peak_mem_gb = dist_ctx.all_reduce_max(
+            torch.cuda.max_memory_allocated(dist_ctx.device) / 2**30
+            if dist_ctx.device.type == "cuda"
+            else 0.0
+        )
 
-    for _ in range(args.warmup_steps):
-        run_step(fabric, run_model, synthetic_batch)
-        if fabric.device.type == "cuda":
-            gc.collect()
-            torch.cuda.empty_cache()
+        for _ in range(args.ignore_steps):
+            run_step(run_model, synthetic_batch)
 
-    sync_device(fabric.device)
-    fabric.barrier()
-    warmup_peak_mem_gb = max_across_ranks(
-        fabric,
-        torch.cuda.max_memory_allocated(fabric.device) / 2**30
-        if fabric.device.type == "cuda"
-        else 0.0,
-    )
+        sync_device(dist_ctx.device)
+        dist_ctx.barrier()
+        if dist_ctx.device.type == "cuda":
+            torch.cuda.reset_peak_memory_stats(dist_ctx.device)
 
-    for _ in range(args.ignore_steps):
-        run_step(fabric, run_model, synthetic_batch)
+        effective_steps = args.steps - args.ignore_steps
+        t0 = time.perf_counter()
+        for _ in range(effective_steps):
+            run_step(run_model, synthetic_batch)
+        sync_device(dist_ctx.device)
+        dist_ctx.barrier()
+        elapsed = time.perf_counter() - t0
 
-    sync_device(fabric.device)
-    fabric.barrier()
-    if fabric.device.type == "cuda":
-        torch.cuda.reset_peak_memory_stats(fabric.device)
-
-    effective_steps = args.steps - args.ignore_steps
-    t0 = time.perf_counter()
-    for _ in range(effective_steps):
-        run_step(fabric, run_model, synthetic_batch)
-    sync_device(fabric.device)
-    fabric.barrier()
-    elapsed = time.perf_counter() - t0
-
-    peak_mem_gb = max_across_ranks(
-        fabric,
-        torch.cuda.max_memory_allocated(fabric.device) / 2**30
-        if fabric.device.type == "cuda"
-        else 0.0,
-    )
-    if fabric.is_global_zero:
-        tokens_per_step = args.batch_size * fabric.world_size * args.seq_length
-        result = {
-            "model": args.model,
-            "variant": args.variant,
-            "backend": model_cfg.backend,
-            "world_size": fabric.world_size,
-            "batch_size": args.batch_size,
-            "global_batch_size": args.batch_size * fabric.world_size,
-            "seq_length": args.seq_length,
-            "compile": args.compile,
-            "compile_mode": resolved_mode if args.compile else None,
-            "gradient_checkpointing": args.gradient_checkpointing,
-            "steps": args.steps,
-            "ignore_steps": args.ignore_steps,
-            "effective_steps": effective_steps,
-            "elapsed_s": round(elapsed, 3),
-            "step_time_ms": round(1000.0 * elapsed / effective_steps, 2),
-            "tokens_per_sec": round(tokens_per_step * effective_steps / elapsed, 1),
-            "warmup_peak_mem_gb": round(warmup_peak_mem_gb, 3),
-            "peak_mem_gb": round(peak_mem_gb, 3),
-        }
-        print(json.dumps(result, indent=2))
+        peak_mem_gb = dist_ctx.all_reduce_max(
+            torch.cuda.max_memory_allocated(dist_ctx.device) / 2**30
+            if dist_ctx.device.type == "cuda"
+            else 0.0
+        )
+        if dist_ctx.is_global_zero:
+            tokens_per_step = args.batch_size * dist_ctx.world_size * args.seq_length
+            result = {
+                "model": args.model,
+                "variant": args.variant,
+                "backend": model_cfg.backend,
+                "world_size": dist_ctx.world_size,
+                "batch_size": args.batch_size,
+                "global_batch_size": args.batch_size * dist_ctx.world_size,
+                "seq_length": args.seq_length,
+                "compile": args.compile,
+                "compile_mode": resolved_mode if args.compile else None,
+                "gradient_checkpointing": args.gradient_checkpointing,
+                "steps": args.steps,
+                "ignore_steps": args.ignore_steps,
+                "effective_steps": effective_steps,
+                "elapsed_s": round(elapsed, 3),
+                "step_time_ms": round(1000.0 * elapsed / effective_steps, 2),
+                "tokens_per_sec": round(tokens_per_step * effective_steps / elapsed, 1),
+                "warmup_peak_mem_gb": round(warmup_peak_mem_gb, 3),
+                "peak_mem_gb": round(peak_mem_gb, 3),
+            }
+            print(json.dumps(result, indent=2))
+    finally:
+        dist_ctx.destroy()
 
 
 if __name__ == "__main__":
