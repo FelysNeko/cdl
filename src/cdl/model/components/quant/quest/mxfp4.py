@@ -21,9 +21,6 @@ from cdl.model.components.quant.quest.generic import (
     QuestTensor,
 )
 
-# Max half-interval of E2M1 grid ([4, 6] -> 1.0).
-DEFAULT_THRESHOLD = 1.0
-
 
 class Mxfp4QuestTensor(QuestTensor):
     def mxfp4(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -88,7 +85,7 @@ class Mxfp4QuestQuantForActivation(QuestQuantForActivation):
         self,
         input_shape: Sequence[int],
         block_dims: Sequence[bool],
-        threshold: float | None = None,
+        threshold: float,
         kernel: Literal["torch", "triton"] = "torch",
     ) -> None:
         super().__init__(
@@ -97,7 +94,7 @@ class Mxfp4QuestQuantForActivation(QuestQuantForActivation):
             E2M1SingleZero(),
             E8M0(),
             32,
-            DEFAULT_THRESHOLD if threshold is None else threshold,
+            threshold,
             scale_mode="ocp",
         )
         self.kernel = kernel
@@ -158,7 +155,7 @@ class Mxfp4QuestQuantForWeight(QuestQuantForWeight):
         self,
         weight: torch.Tensor,
         block_dims: Sequence[bool],
-        threshold: float | None = None,
+        threshold: float,
         kernel: Literal["torch", "triton"] = "torch",
     ) -> None:
         super().__init__(
@@ -167,7 +164,7 @@ class Mxfp4QuestQuantForWeight(QuestQuantForWeight):
             E2M1SingleZero(),
             E8M0(),
             32,
-            DEFAULT_THRESHOLD if threshold is None else threshold,
+            threshold,
             scale_mode="ocp",
         )
         self.kernel = kernel

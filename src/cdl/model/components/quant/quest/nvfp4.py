@@ -23,9 +23,6 @@ from cdl.model.components.quant.quest.generic import (
     QuestTensor,
 )
 
-# Max half-interval of E2M1 grid ([4, 6] -> 1.0).
-DEFAULT_THRESHOLD = 1.0
-
 
 class Nvfp4QuestTensor(QuestTensor):
     def nvfp4(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -91,7 +88,7 @@ class Nvfp4QuestQuantForActivation(QuestQuantForActivation):
         input_shape: Sequence[int],
         block_dims: Sequence[bool],
         global_scale_momentum: float,
-        threshold: float | None = None,
+        threshold: float,
         kernel: Literal["torch", "triton"] = "torch",
     ) -> None:
         if not (0.0 <= global_scale_momentum <= 1.0):
@@ -104,7 +101,7 @@ class Nvfp4QuestQuantForActivation(QuestQuantForActivation):
             E2M1SingleZero(),
             UE4M3ExcludeZero(),
             16,
-            DEFAULT_THRESHOLD if threshold is None else threshold,
+            threshold,
             scale_mode="nvidia-given-global-scale",
         )
         self.global_scale_momentum = global_scale_momentum
@@ -187,7 +184,7 @@ class Nvfp4QuestQuantForWeight(QuestQuantForWeight):
         self,
         weight: torch.Tensor,
         block_dims: Sequence[bool],
-        threshold: float | None = None,
+        threshold: float,
         kernel: Literal["torch", "triton"] = "torch",
     ) -> None:
         super().__init__(
@@ -196,7 +193,7 @@ class Nvfp4QuestQuantForWeight(QuestQuantForWeight):
             E2M1SingleZero(),
             UE4M3ExcludeZero(),
             16,
-            DEFAULT_THRESHOLD if threshold is None else threshold,
+            threshold,
             scale_mode="nvidia",
         )
         self.kernel = kernel

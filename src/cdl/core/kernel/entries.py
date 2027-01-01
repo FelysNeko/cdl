@@ -200,18 +200,3 @@ def mxfp4_quest_quant(
         "ocp",
         block_2d,
     )
-
-
-def mxfp8_quest_quant(
-    values: torch.Tensor,
-    threshold: float,
-    block_2d: bool,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    return quest_quant(
-        values,
-        None,
-        threshold,
-        FormatId.MXFP8,
-        "ocp",
-        block_2d,
-    )

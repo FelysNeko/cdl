@@ -80,10 +80,6 @@ from cdl.model.components.quant.quest.mxfp4 import (
     Mxfp4QuestQuantForActivation,
     Mxfp4QuestQuantForWeight,
 )
-from cdl.model.components.quant.quest.mxfp8 import (
-    Mxfp8QuestQuantForActivation,
-    Mxfp8QuestQuantForWeight,
-)
 from cdl.model.components.quant.quest.nvfp4 import (
     Nvfp4QuestQuantForActivation,
     Nvfp4QuestQuantForWeight,
@@ -207,14 +203,6 @@ QUANT_SPEC_MAP: dict[str, QuantVariantSpec] = {
         Mxfp4QuestQuantForActivation,
         Mxfp4QuestQuantForWeight,
     ),
-    "mxfp8_quest": QuantVariantSpec(
-        "quest",
-        32,
-        E4M3,
-        None,
-        Mxfp8QuestQuantForActivation,
-        Mxfp8QuestQuantForWeight,
-    ),
 }
 
 QUANT_VARIANTS = ("none", "ste", *QUANT_SPEC_MAP)
@@ -258,7 +246,7 @@ class ModelConfig:
     kernel: str = "triton"
     backend: str = "nvfp4"
     ste_format: str | None = None
-    quest_threshold: float | None = None
+    quest_threshold: float = 1.0
     use_lora: bool = False
     freeze_base: bool = False
     train_head: bool = False
@@ -326,7 +314,7 @@ class ModelConfig:
             )
         if self.weight_kappa <= 0:
             raise ValueError(f"weight_kappa must be > 0, got {self.weight_kappa}")
-        if self.quest_threshold is not None and self.quest_threshold < 0:
+        if self.quest_threshold < 0:
             raise ValueError(
                 f"quest_threshold must be >= 0, got {self.quest_threshold}"
             )

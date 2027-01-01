@@ -8,8 +8,7 @@ from torch import nn
 
 from cdl.api.format import Format
 from cdl.api.quant import QTensor, Quant
-from cdl.core.ecdl2 import extended_nearest_round
-from cdl.core.quest import quest_forward
+from cdl.core.quest import nearest_round, quest_forward
 from cdl.model.components.quant.block import (
     group_blocks_by_dims,
     ungroup_blocks,
@@ -107,7 +106,7 @@ class QuestQuant(Quant):
 
     def eval_forward(self, x: torch.Tensor) -> QTensor:
         blocked_input, block_mask, orig_shape = self.group_tensor_into_blocks(x)
-        value_indices, block_scale_indices, global_scale = extended_nearest_round(
+        value_indices, block_scale_indices, global_scale = nearest_round(
             blocked_input,
             self._global_scale_arg(),
             block_mask,
