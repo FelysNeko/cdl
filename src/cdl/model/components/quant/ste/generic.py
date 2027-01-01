@@ -3,8 +3,6 @@ from dataclasses import dataclass
 from typing import Literal
 
 import torch
-import torch.distributed as dist
-from torch import nn
 
 from cdl.api.quant import QTensor, Quant
 from cdl.core.kernel.dequant import mxfp4_dequant, mxfp8_dequant, nvfp4_dequant
@@ -92,7 +90,6 @@ class SteQuant(Quant):
         super().__init__()
         self.simulation = simulation
         self.block_2d = block_2d
-        self.register_buffer("global_scale", None)
 
     def forward(self, x: torch.Tensor) -> QTensor:
         return SteTensor(theta=x, simulation=self.simulation, block_2d=self.block_2d)
@@ -106,23 +103,3 @@ class SteQuantForActivation(SteQuant):
 class SteQuantForWeight(SteQuant):
     def __init__(self, simulation: Simulation | None, block_2d: bool):
         super().__init__(simulation, block_2d=block_2d)
-
-
-class SteQuantMixin(nn.Module):
-    @torch.no_grad()
-    def ste_sync_act_global_scale(self) -> None:
-        if not (dist.is_available() and dist.is_initialized()):
-            return
-        if dist.get_world_size() <= 1:
-            return
-        modules = [
-            m
-            for m in self.modules()
-            if isinstance(m, SteQuantForActivation) and m.global_scale is not None
-        ]
-        if not modules:
-            return
-        packed = torch.stack([m.global_scale for m in modules])
-        dist.all_reduce(packed, op=dist.ReduceOp.MAX)
-        for m, synced in zip(modules, packed):
-            m.global_scale.copy_(synced)

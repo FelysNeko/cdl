@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 
 import torch
+import torch.distributed as dist
+from torch import nn
 
 from cdl.api.quant import QTensor
 from cdl.core.kernel.quant import nvfp4_quant
@@ -55,3 +57,21 @@ class Nvfp4SteQuantForActivation(SteQuantForActivation):
             block_2d=False,
             global_scale=g_scale,
         )
+
+
+class Nvfp4SteQuantMixin(nn.Module):
+    @torch.no_grad()
+    def nvfp4_ste_sync_act_global_scale(self) -> None:
+        if not (dist.is_available() and dist.is_initialized()):
+            return
+        if dist.get_world_size() <= 1:
+            return
+        modules = [
+            m for m in self.modules() if isinstance(m, Nvfp4SteQuantForActivation)
+        ]
+        if not modules:
+            return
+        packed = torch.stack([m.global_scale for m in modules])
+        dist.all_reduce(packed, op=dist.ReduceOp.MAX)
+        for m, synced in zip(modules, packed):
+            m.global_scale.copy_(synced)

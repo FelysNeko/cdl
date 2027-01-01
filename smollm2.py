@@ -79,9 +79,11 @@ from cdl.model.components.quant.ste.generic import (
     SteQuant,
     SteQuantForActivation,
     SteQuantForWeight,
-    SteQuantMixin,
 )
-from cdl.model.components.quant.ste.nvfp4 import Nvfp4SteQuantForActivation
+from cdl.model.components.quant.ste.nvfp4 import (
+    Nvfp4SteQuantForActivation,
+    Nvfp4SteQuantMixin,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -620,7 +622,7 @@ class ModelController(
     CascadedCdlQuantMixin,
     ExtendedCdlQuantMixin,
     ExtendedCdl2QuantMixin,
-    SteQuantMixin,
+    Nvfp4SteQuantMixin,
 ):
     def __init__(self, model: nn.Module):
         super().__init__()
@@ -719,7 +721,9 @@ class ModelController(
         out = self.cascaded_cdl_quant_stats()
         for name, m in self.named_modules():
             if (
-                isinstance(m, (ExtendedCdl2QuantForActivation, SteQuantForActivation))
+                isinstance(
+                    m, (ExtendedCdl2QuantForActivation, Nvfp4SteQuantForActivation)
+                )
                 and m.global_scale is not None
             ):
                 name = name.removeprefix("_orig_mod.")
@@ -1253,7 +1257,7 @@ def run_training(
                 trainable, optimizer, lr_scheduler, master_pairs, cfg.train.grad_clip
             )
             controller.extended_cdl2_sync_act_global_scale()
-            controller.ste_sync_act_global_scale()
+            controller.nvfp4_ste_sync_act_global_scale()
             global_step += 1
 
             if (
