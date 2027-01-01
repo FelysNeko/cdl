@@ -75,6 +75,20 @@ from cdl.model.components.quant.ecdl2.nvfp4 import (
     Nvfp4ExtendedCdl2QuantForWeight,
 )
 from cdl.model.components.quant.identity.generic import IdentityQuant
+from cdl.model.components.quant.quest.generic import QuestQuantMixin
+from cdl.model.components.quant.quest.mxfp4 import (
+    Mxfp4QuestQuantForActivation,
+    Mxfp4QuestQuantForWeight,
+)
+from cdl.model.components.quant.quest.mxfp8 import (
+    Mxfp8QuestQuantForActivation,
+    Mxfp8QuestQuantForWeight,
+)
+from cdl.model.components.quant.quest.nvfp4 import (
+    Nvfp4QuestQuantForActivation,
+    Nvfp4QuestQuantForWeight,
+    Nvfp4QuestQuantMixin,
+)
 from cdl.model.components.quant.ste.generic import (
     SteQuant,
     SteQuantForActivation,
@@ -104,7 +118,7 @@ KV_QUANT_ATTN_NAME = "cdl_kv_quant_sdpa"
 
 @dataclass(frozen=True)
 class QuantVariantSpec:
-    family: Literal["ccdl", "ecdl", "ecdl2"]
+    family: Literal["ccdl", "ecdl", "ecdl2", "quest"]
     block_size: int
     theta_format: type
     q_format: type | None
@@ -177,6 +191,30 @@ QUANT_SPEC_MAP: dict[str, QuantVariantSpec] = {
         Mxfp4ExtendedCdl2QuantForActivation,
         Mxfp4ExtendedCdl2QuantForWeight,
     ),
+    "nvfp4_quest": QuantVariantSpec(
+        "quest",
+        16,
+        E2M1SingleZero,
+        None,
+        Nvfp4QuestQuantForActivation,
+        Nvfp4QuestQuantForWeight,
+    ),
+    "mxfp4_quest": QuantVariantSpec(
+        "quest",
+        32,
+        E2M1SingleZero,
+        None,
+        Mxfp4QuestQuantForActivation,
+        Mxfp4QuestQuantForWeight,
+    ),
+    "mxfp8_quest": QuantVariantSpec(
+        "quest",
+        32,
+        E4M3,
+        None,
+        Mxfp8QuestQuantForActivation,
+        Mxfp8QuestQuantForWeight,
+    ),
 }
 
 QUANT_VARIANTS = ("none", "ste", *QUANT_SPEC_MAP)
@@ -220,6 +258,7 @@ class ModelConfig:
     kernel: str = "triton"
     backend: str = "nvfp4"
     ste_format: str | None = None
+    quest_threshold: float | None = None
     use_lora: bool = False
     freeze_base: bool = False
     train_head: bool = False
@@ -287,8 +326,17 @@ class ModelConfig:
             )
         if self.weight_kappa <= 0:
             raise ValueError(f"weight_kappa must be > 0, got {self.weight_kappa}")
-        needs_nvfp4_gs_momentum = "nvfp4_ecdl2" in (self.activation, self.kv) or (
-            "ste" in (self.activation, self.kv) and self.ste_format == "nvfp4-causal"
+        if self.quest_threshold is not None and self.quest_threshold < 0:
+            raise ValueError(
+                f"quest_threshold must be >= 0, got {self.quest_threshold}"
+            )
+        needs_nvfp4_gs_momentum = (
+            "nvfp4_ecdl2" in (self.activation, self.kv)
+            or "nvfp4_quest" in (self.activation, self.kv)
+            or (
+                "ste" in (self.activation, self.kv)
+                and self.ste_format == "nvfp4-causal"
+            )
         )
         if needs_nvfp4_gs_momentum and (
             self.activation_global_scale_momentum is None
@@ -508,6 +556,22 @@ def build_input_quant(
         return SteQuantForActivation(ste_simulation(cfg))
     spec = QUANT_SPEC_MAP[variant]
     block_dims = (False,) * (len(input_shape) - 1) + (True,)
+    if spec.family == "quest":
+        if spec.act_cls is Nvfp4QuestQuantForActivation:
+            assert cfg.activation_global_scale_momentum is not None
+            return spec.act_cls(
+                input_shape,
+                block_dims,
+                global_scale_momentum=cfg.activation_global_scale_momentum,
+                threshold=cfg.quest_threshold,
+                kernel=cfg.kernel,
+            )
+        return spec.act_cls(
+            input_shape,
+            block_dims,
+            threshold=cfg.quest_threshold,
+            kernel=cfg.kernel,
+        )
     if spec.family == "ccdl":
         return spec.act_cls(
             tuple(input_shape),
@@ -591,6 +655,13 @@ def build_weight_quant(cfg: ModelConfig, weight: torch.Tensor):
     block_dims = (
         (True, True) if cfg.weight_block_2d else (False,) * (weight.ndim - 1) + (True,)
     )
+    if spec.family == "quest":
+        return spec.weight_cls(
+            weight,
+            block_dims,
+            threshold=cfg.quest_threshold,
+            kernel=cfg.kernel,
+        )
     if spec.family == "ccdl":
         return spec.weight_cls(
             weight,
@@ -622,6 +693,8 @@ class ModelController(
     CascadedCdlQuantMixin,
     ExtendedCdlQuantMixin,
     ExtendedCdl2QuantMixin,
+    QuestQuantMixin,
+    Nvfp4QuestQuantMixin,
     Nvfp4SteQuantMixin,
 ):
     def __init__(self, model: nn.Module):
@@ -722,7 +795,12 @@ class ModelController(
         for name, m in self.named_modules():
             if (
                 isinstance(
-                    m, (ExtendedCdl2QuantForActivation, Nvfp4SteQuantForActivation)
+                    m,
+                    (
+                        ExtendedCdl2QuantForActivation,
+                        Nvfp4QuestQuantForActivation,
+                        Nvfp4SteQuantForActivation,
+                    ),
                 )
                 and m.global_scale is not None
             ):
@@ -735,6 +813,7 @@ class ModelController(
             self.cascaded_cdl_get_weight_quant_counts()
             + self.extended_cdl_get_weight_quant_counts()
             + self.extended_cdl2_get_weight_quant_counts()
+            + self.quest_get_weight_quant_counts()
         )
 
     def activation_quant_counts(self) -> int:
@@ -1257,6 +1336,7 @@ def run_training(
                 trainable, optimizer, lr_scheduler, master_pairs, cfg.train.grad_clip
             )
             controller.extended_cdl2_sync_act_global_scale()
+            controller.nvfp4_quest_sync_act_global_scale()
             controller.nvfp4_ste_sync_act_global_scale()
             global_step += 1
 

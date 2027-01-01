@@ -1,0 +1,217 @@
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Literal
+
+import torch
+
+from cdl.api.quant import QTensor
+from cdl.core.format.fp8 import E4M3, E8M0
+from cdl.core.kernel import mxfp8_quest_quant
+from cdl.core.kernel.dequant import mxfp8_dequant
+from cdl.core.kernel.quant import mxfp8_quant
+from cdl.model.components.quant.block import (
+    check_triton_block_dims,
+    squeeze_block_scale,
+    ungroup_blocks,
+)
+from cdl.model.components.quant.quest.generic import (
+    QuestQuantForActivation,
+    QuestQuantForWeight,
+    QuestTensor,
+)
+
+# Max half-interval of E4M3 grid ([416, 448] -> 16.0).
+DEFAULT_THRESHOLD = 16.0
+
+
+class Mxfp8QuestTensor(QuestTensor):
+    def mxfp8(self) -> tuple[torch.Tensor, torch.Tensor, None]:
+        assert self.value_indices.shape[-1] == 32
+        packed = ungroup_blocks(
+            self.value_format.pack(self.value_indices), self.block_mask
+        )
+        scale = squeeze_block_scale(
+            self.block_scale_format.pack(self.block_scale_indices), self.block_mask
+        )
+        return packed, scale, None
+
+
+@dataclass
+class PackedMxfp8QuestTensor(QTensor):
+    packed_values: torch.Tensor
+    packed_block_scale: torch.Tensor
+    grad_proxy: torch.Tensor | None
+    block_mask: Sequence[bool]
+    orig_shape: Sequence[int]
+    input_tensor: torch.Tensor
+
+    @property
+    def shape(self) -> Sequence[int]:
+        return self.orig_shape
+
+    def dequantize(self) -> torch.Tensor:
+        packed, scale, _ = self.mxfp8()
+        lead = packed.shape[:-1]
+        out = mxfp8_dequant(
+            packed.reshape(-1, packed.shape[-1]),
+            scale.reshape(-1, scale.shape[-1]),
+            None,
+        ).reshape(*lead, -1)
+        if tuple(out.shape) != tuple(self.orig_shape):
+            out = out[tuple(slice(None, d) for d in self.orig_shape)]
+        return out.to(self.input_tensor.dtype)
+
+    def mxfp8(self) -> tuple[torch.Tensor, torch.Tensor, None]:
+        assert self.packed_values.shape[-1] == 32
+        return (
+            ungroup_blocks(self.packed_values, self.block_mask),
+            squeeze_block_scale(self.packed_block_scale, self.block_mask),
+            None,
+        )
+
+    def proxy(self) -> torch.Tensor | None:
+        if self.grad_proxy is None:
+            return None
+        return ungroup_blocks(self.grad_proxy, self.block_mask, self.orig_shape)
+
+    def source(self) -> torch.Tensor:
+        return self.input_tensor
+
+
+class Mxfp8QuestQuantForActivation(QuestQuantForActivation):
+    tensor = Mxfp8QuestTensor
+
+    def __init__(
+        self,
+        input_shape: Sequence[int],
+        block_dims: Sequence[bool],
+        threshold: float | None = None,
+        kernel: Literal["torch", "triton"] = "torch",
+    ) -> None:
+        super().__init__(
+            input_shape,
+            block_dims,
+            E4M3(),
+            E8M0(),
+            32,
+            DEFAULT_THRESHOLD if threshold is None else threshold,
+            scale_mode="ocp",
+        )
+        self.kernel = kernel
+        if kernel == "triton" and (
+            any(self.block_dims[:-1]) or not self.block_dims[-1]
+        ):
+            raise NotImplementedError(
+                f"activation triton kernel only supports 1D trailing block scaling, got block_dims={self.block_dims}"
+            )
+
+    def eval_forward(self, x: torch.Tensor) -> QTensor:
+        if self.kernel == "torch":
+            return super().eval_forward(x)
+
+        blocked_input, block_mask, orig_shape = self.group_tensor_into_blocks(x)
+        lead = blocked_input.shape[:-2]
+        nb, tpb = blocked_input.shape[-2:]
+        packed, scale, _ = mxfp8_quant(blocked_input.reshape(-1, nb * tpb), None, False)
+        packed_values = packed.reshape(*lead, nb, 32)
+        packed_block_scale = scale.reshape(*lead, nb, 1)
+        return PackedMxfp8QuestTensor(
+            packed_values=packed_values,
+            packed_block_scale=packed_block_scale,
+            grad_proxy=None,
+            block_mask=block_mask,
+            orig_shape=orig_shape,
+            input_tensor=x,
+        )
+
+    def training_forward(self, x: torch.Tensor) -> QTensor:
+        if self.kernel == "torch":
+            return super().training_forward(x)
+
+        blocked_input, block_mask, orig_shape = self.group_tensor_into_blocks(x)
+        packed_values, packed_block_scale, grad_proxy, _ = mxfp8_quest_quant(
+            blocked_input,
+            self.threshold,
+            False,
+        )
+        return PackedMxfp8QuestTensor(
+            packed_values=packed_values,
+            packed_block_scale=packed_block_scale,
+            grad_proxy=grad_proxy,
+            block_mask=block_mask,
+            orig_shape=orig_shape,
+            input_tensor=x,
+        )
+
+
+class Mxfp8QuestQuantForWeight(QuestQuantForWeight):
+    tensor = Mxfp8QuestTensor
+
+    def __init__(
+        self,
+        weight: torch.Tensor,
+        block_dims: Sequence[bool],
+        threshold: float | None = None,
+        kernel: Literal["torch", "triton"] = "torch",
+    ) -> None:
+        super().__init__(
+            weight,
+            block_dims,
+            E4M3(),
+            E8M0(),
+            32,
+            DEFAULT_THRESHOLD if threshold is None else threshold,
+            scale_mode="ocp",
+        )
+        self.kernel = kernel
+        if kernel == "triton":
+            self.triton_block_2d = check_triton_block_dims(self.block_dims)
+
+    def eval_forward(self, x: torch.Tensor) -> QTensor:
+        if self.kernel == "torch":
+            return super().eval_forward(x)
+
+        blocked_input, block_mask, orig_shape = self.group_tensor_into_blocks(x)
+        if self.triton_block_2d:
+            lead = blocked_input.shape[:-4]
+            nb_r, tpb, nb_c, _ = blocked_input.shape[-4:]
+            packed, scale, _ = mxfp8_quant(
+                blocked_input.reshape(-1, nb_c * tpb), None, True
+            )
+            packed_values = packed.reshape(*lead, nb_r, tpb, nb_c, 32)
+            packed_block_scale = scale.reshape(*lead, nb_r, 1, nb_c, 1)
+        else:
+            lead = blocked_input.shape[:-2]
+            nb, tpb = blocked_input.shape[-2:]
+            packed, scale, _ = mxfp8_quant(
+                blocked_input.reshape(-1, nb * tpb), None, False
+            )
+            packed_values = packed.reshape(*lead, nb, 32)
+            packed_block_scale = scale.reshape(*lead, nb, 1)
+        return PackedMxfp8QuestTensor(
+            packed_values=packed_values,
+            packed_block_scale=packed_block_scale,
+            grad_proxy=None,
+            block_mask=block_mask,
+            orig_shape=orig_shape,
+            input_tensor=x,
+        )
+
+    def training_forward(self, x: torch.Tensor) -> QTensor:
+        if self.kernel == "torch":
+            return super().training_forward(x)
+
+        blocked_input, block_mask, orig_shape = self.group_tensor_into_blocks(x)
+        packed_values, packed_block_scale, grad_proxy, _ = mxfp8_quest_quant(
+            blocked_input,
+            self.threshold,
+            self.triton_block_2d,
+        )
+        return PackedMxfp8QuestTensor(
+            packed_values=packed_values,
+            packed_block_scale=packed_block_scale,
+            grad_proxy=grad_proxy,
+            block_mask=block_mask,
+            orig_shape=orig_shape,
+            input_tensor=x,
+        )

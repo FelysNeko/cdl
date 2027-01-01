@@ -6,6 +6,7 @@ from cdl.core.kernel.ccdl.autograd import ccdl_quant
 from cdl.core.kernel.ecdl.autograd import ecdl_quant
 from cdl.core.kernel.ecdl2.autograd import ecdl2_quant
 from cdl.core.kernel.formats.spec import FormatId
+from cdl.core.kernel.quest.autograd import quest_quant
 
 
 def nvfp4_ccdl_quant(
@@ -164,6 +165,53 @@ def mxfp4_ecdl2_quant(
         None,
         softness_factor,
         FormatId.MXFP4,
+        "ocp",
+        block_2d,
+    )
+
+
+def nvfp4_quest_quant(
+    values: torch.Tensor,
+    global_scale: torch.Tensor | None,
+    threshold: float,
+    block_2d: bool,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    scale_mode = "nvidia" if global_scale is None else "nvidia-given-global-scale"
+    return quest_quant(
+        values,
+        global_scale,
+        threshold,
+        FormatId.NVFP4,
+        scale_mode,
+        block_2d,
+    )
+
+
+def mxfp4_quest_quant(
+    values: torch.Tensor,
+    threshold: float,
+    block_2d: bool,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    return quest_quant(
+        values,
+        None,
+        threshold,
+        FormatId.MXFP4,
+        "ocp",
+        block_2d,
+    )
+
+
+def mxfp8_quest_quant(
+    values: torch.Tensor,
+    threshold: float,
+    block_2d: bool,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    return quest_quant(
+        values,
+        None,
+        threshold,
+        FormatId.MXFP8,
         "ocp",
         block_2d,
     )
